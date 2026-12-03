@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Aldeão
+
+		Roles: {
+			Farmer: Fazendeiro
+			Miner: Minerador
+			Rancher: Criador
+			MeleeSoldier: Guarda corpo a corpo
+			RangedSoldier: Arqueiro
+			Hunter: Caçador
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Flecha de aldeão
+Containers.OutputChest: Produção da aldeia

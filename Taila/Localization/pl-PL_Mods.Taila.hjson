@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Mieszkaniec wioski
+
+		Roles: {
+			Farmer: Rolnik
+			Miner: Górnik
+			Rancher: Hodowca
+			MeleeSoldier: Strażnik do walki wręcz
+			RangedSoldier: Łucznik
+			Hunter: Myśliwy
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Strzała mieszkańca
+Containers.OutputChest: Plony wioski

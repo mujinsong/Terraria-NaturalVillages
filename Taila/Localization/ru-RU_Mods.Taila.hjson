@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Житель деревни
+
+		Roles: {
+			Farmer: Фермер
+			Miner: Шахтёр
+			Rancher: Животновод
+			MeleeSoldier: Страж ближнего боя
+			RangedSoldier: Лучник
+			Hunter: Охотник
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Стрела жителя
+Containers.OutputChest: Продукция деревни

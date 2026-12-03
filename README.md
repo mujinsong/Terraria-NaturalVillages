@@ -20,7 +20,7 @@ An open-source Terraria (tModLoader 1.4.4) mod that adds organic surface and und
 - **原版城镇 NPC 友好共存 / Vanilla Town NPC Coexistence**
   - 阻止原版城镇 NPC 自动抢占村屋（含 `QuickFindHome` 邻房损毁滑入防护），但不干扰玩家紧邻建房、房屋查询（`?`）或手动挂旗入住，村屋在原版 NPC 入住后仍保持宜居状态。
 - **多语言本地化与多人同步 / Localization & Multiplayer Sync**
-  - 内置简体中文（`zh-Hans`）、英文（`en-US`）、法语（`fr-FR`）、德语（`de-DE`）、意大利语（`it-IT`）本地化；建筑、产出箱、矿石追踪与居民状态均具备服务器权威同步。
+  - 内置简体中文（`zh-Hans`）、英文（`en-US`）、法语（`fr-FR`）、德语（`de-DE`）、意大利语（`it-IT`）、俄语（`ru-RU`）本地化；建筑、产出箱、矿石追踪与居民状态均具备服务器权威同步。
 
 ---
 
@@ -47,6 +47,7 @@ Taila/
     ├── en-US_Mods.Taila.hjson
     ├── fr-FR_Mods.Taila.hjson
     ├── it-IT_Mods.Taila.hjson
+    ├── ru-RU_Mods.Taila.hjson
     └── zh-Hans_Mods.Taila.hjson
 ```
 

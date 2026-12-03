@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Microsoft.Xna.Framework;
+using NaturalVillages.Common.Players;
 using NaturalVillages.Common.Systems;
 using NaturalVillages.Content.Projectiles;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
@@ -19,16 +21,20 @@ public sealed class VillageResident : ModNPC
 	private const int WalkingFrames = 3;
 	private const float MeleeReach = 24;
 	private const float AttackRange = 24 * 16;
+	private const float CounterattackRange = 16 * 16;
 	private const float JumpSpeed = -5.1f;
 	private const int MinimumHuntStepLimit = 128;
 	private const int MaximumHuntStepLimit = 2000;
 	private const int HuntStallLimit = 120;
 	private const int WorkStallLimit = 180;
 
+	private int villageId;
+	private int householdId;
 	private ResidentRole role;
 	private Vector2? workTarget;
 	private Rectangle territory;
 	private int attackTarget = -1;
+	private int attackPlayer = -1;
 	private int targetSearchDelay;
 	private int attackDelay;
 	private int jumpDelay;
@@ -46,6 +52,10 @@ public sealed class VillageResident : ModNPC
 	private float bestWaypointDistance;
 	private int huntStallTicks;
 
+	internal int VillageId => villageId;
+	internal int HouseholdId => householdId;
+	internal int AttackPlayer => attackPlayer;
+
 	public override void SetStaticDefaults()
 	{
 		Main.npcFrameCount[Type] = WalkingFrames + 1;
@@ -55,13 +65,92 @@ public sealed class VillageResident : ModNPC
 	{
 		NPC.width = HitboxWidth;
 		NPC.height = HitboxHeight;
-		NPC.lifeMax = 100;
+		NPC.lifeMax = 120;
+		NPC.defense = 6;
 		NPC.friendly = true;
-		NPC.dontTakeDamage = true;
+		NPC.dontTakeDamage = false;
+		NPC.lavaImmune = true;
+		NPC.trapImmune = true;
+		NPC.knockBackResist = 0.4f;
+		NPC.HitSound = SoundID.NPCHit1;
+		NPC.DeathSound = SoundID.NPCDeath1;
 		NPC.aiStyle = -1;
 	}
 
 	public override bool CheckActive() => false;
+
+	public override bool CanBeHitByNPC(NPC attacker) => false;
+
+	public override bool? CanBeHitByItem(Player player, Item item) => CanBeAttackedBy(player);
+
+	public override bool? CanBeHitByProjectile(Projectile projectile)
+	{
+		if (projectile.trap || projectile.hostile || projectile.npcProj
+			|| projectile.owner < 0 || projectile.owner >= Main.maxPlayers)
+		{
+			return false;
+		}
+
+		return CanBeAttackedBy(Main.player[projectile.owner]);
+	}
+
+	public override void OnHitByItem(Player player, Item item, NPC.HitInfo hit, int damageDone)
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0)
+		{
+			VillageSystem.MarkVillageHostileById(villageId, player);
+		}
+
+		targetSearchDelay = 0;
+	}
+
+	public override void OnHitByProjectile(Projectile projectile, NPC.HitInfo hit, int damageDone)
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0
+			&& projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+		{
+			Player owner = Main.player[projectile.owner];
+			if (owner.active)
+			{
+				VillageSystem.MarkVillageHostileById(villageId, owner);
+			}
+		}
+
+		targetSearchDelay = 0;
+	}
+
+	public override void OnKill()
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0 && householdId > 0)
+		{
+			VillageSystem.OnResidentKilled(villageId, householdId);
+		}
+	}
+
+	private bool CanBeAttackedBy(Player? player)
+	{
+		if (player is null || !player.active || player.dead)
+		{
+			return false;
+		}
+
+		if (VillagePlayer.CanHostileVillagers(player))
+		{
+			return true;
+		}
+
+		return villageId > 0 && VillageSystem.IsHostileToPlayer(villageId, player);
+	}
+
+	public void SetIdentity(int newVillageId, int newHouseholdId)
+	{
+		if (villageId != newVillageId || householdId != newHouseholdId)
+		{
+			villageId = newVillageId;
+			householdId = newHouseholdId;
+			NPC.netUpdate = true;
+		}
+	}
 
 	public void OnRepositioned()
 	{
@@ -79,6 +168,7 @@ public sealed class VillageResident : ModNPC
 			ResetHunt();
 			role = newRole;
 			attackTarget = -1;
+			attackPlayer = -1;
 			targetSearchDelay = 0;
 			attackDelay = 0;
 			NPC.netUpdate = true;
@@ -101,8 +191,11 @@ public sealed class VillageResident : ModNPC
 
 	public override void SendExtraAI(BinaryWriter writer)
 	{
+		writer.Write(villageId);
+		writer.Write(householdId);
 		writer.Write((byte)role);
 		writer.Write(attackTarget);
+		writer.Write(attackPlayer);
 		writer.Write(territory.X);
 		writer.Write(territory.Y);
 		writer.Write(territory.Width);
@@ -118,8 +211,11 @@ public sealed class VillageResident : ModNPC
 
 	public override void ReceiveExtraAI(BinaryReader reader)
 	{
+		villageId = reader.ReadInt32();
+		householdId = reader.ReadInt32();
 		role = (ResidentRole)reader.ReadByte();
 		attackTarget = reader.ReadInt32();
+		attackPlayer = reader.ReadInt32();
 		territory = new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
 		Vector2? receivedWork = reader.ReadBoolean() ? new Vector2(reader.ReadSingle(), reader.ReadSingle()) : null;
 		if (workTarget != receivedWork)
@@ -180,12 +276,22 @@ public sealed class VillageResident : ModNPC
 		if (Main.netMode != NetmodeID.MultiplayerClient && --targetSearchDelay <= 0)
 		{
 			targetSearchDelay = 12;
-			int target = FindAttackTarget();
-			if (attackTarget != target)
+			int playerTarget = FindHostilePlayer();
+			int npcTarget = playerTarget >= 0 ? -1 : FindAttackTarget();
+			if (attackPlayer != playerTarget || attackTarget != npcTarget)
 			{
-				attackTarget = target;
+				attackPlayer = playerTarget;
+				attackTarget = npcTarget;
 				NPC.netUpdate = true;
 			}
+		}
+
+		if (attackPlayer >= 0 && attackPlayer < Main.maxPlayers
+			&& Main.player[attackPlayer] is { active: true, dead: false, ghost: false } hostilePlayer
+			&& VillageSystem.IsHostileToPlayer(villageId, hostilePlayer))
+		{
+			FightPlayer(hostilePlayer);
+			return;
 		}
 
 		bool canFight = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier
@@ -238,7 +344,7 @@ public sealed class VillageResident : ModNPC
 		}
 
 		// Pausing to take a shot does not mean the route is blocked.
-		if (attackTarget >= 0 || huntRoute is null || huntTarget is not Vector2 waypoint)
+		if (attackPlayer >= 0 || attackTarget >= 0 || huntRoute is null || huntTarget is not Vector2 waypoint)
 		{
 			return;
 		}
@@ -409,6 +515,37 @@ public sealed class VillageResident : ModNPC
 		enemy.CanBeChasedBy(attacker) && !enemy.CountsAsACritter
 		&& (enemy.type < NPCID.None || enemy.type >= NPCID.Sets.CountsAsCritter.Length || !NPCID.Sets.CountsAsCritter[enemy.type]);
 
+	private int FindHostilePlayer()
+	{
+		if (villageId <= 0)
+		{
+			return -1;
+		}
+
+		bool combatRole = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		float maxRange = combatRole ? AttackRange : CounterattackRange;
+		float closest = maxRange * maxRange;
+		int target = -1;
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (player.dead || player.ghost || !VillageSystem.IsHostileToPlayer(villageId, player))
+			{
+				continue;
+			}
+
+			float distance = HitboxDistanceSquared(NPC.Hitbox, player.Hitbox);
+			bool inSight = (!ranged && NPC.Hitbox.Intersects(player.Hitbox)) || HasSight(player);
+			if (distance < closest && inSight)
+			{
+				closest = distance;
+				target = player.whoAmI;
+			}
+		}
+
+		return target;
+	}
+
 	private int FindAttackTarget()
 	{
 		if (role is not (ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter)
@@ -447,8 +584,63 @@ public sealed class VillageResident : ModNPC
 	private bool IsWithinTerritory(Vector2 position) =>
 		territory.Contains((int)position.X, (int)position.Y);
 
-	private bool HasSight(NPC enemy) =>
-		Collision.CanHit(NPC.position, NPC.width, NPC.height, enemy.position, enemy.width, enemy.height);
+	private bool HasSight(Entity target) =>
+		Collision.CanHit(NPC.position, NPC.width, NPC.height, target.position, target.width, target.height);
+
+	private void FightPlayer(Player target)
+	{
+		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		float reach = ranged ? AttackRange : MeleeReach;
+		bool inSight = (!ranged && NPC.Hitbox.Intersects(target.Hitbox)) || HasSight(target);
+		if (HitboxDistanceSquared(NPC.Hitbox, target.Hitbox) > reach * reach || !inSight)
+		{
+			if (!ranged)
+			{
+				WalkTowards(target.Bottom, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
+			}
+			else
+			{
+				NPC.velocity.X = 0;
+			}
+
+			return;
+		}
+
+		int direction = target.Center.X >= NPC.Center.X ? 1 : -1;
+		Face(direction);
+		NPC.velocity.X = 0;
+		if (attackDelay > 0)
+		{
+			return;
+		}
+
+		if (ranged)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				return;
+			}
+
+			attackDelay = 48;
+			Vector2 aim = target.Center - NPC.Center;
+			if (aim.LengthSquared() > 0.01f)
+			{
+				int damage = role == ResidentRole.RangedSoldier ? 12 : 10;
+				Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, Vector2.Normalize(aim) * 8.5f,
+					ModContent.ProjectileType<ResidentArrow>(), damage, 1.5f, Main.myPlayer,
+					ai0: villageId, ai1: 1f);
+			}
+
+			return;
+		}
+
+		attackDelay = role == ResidentRole.MeleeSoldier ? 35 : 48;
+		if (Main.netMode == NetmodeID.SinglePlayer || target.whoAmI == Main.myPlayer)
+		{
+			int damage = role == ResidentRole.MeleeSoldier ? 22 : 14;
+			target.Hurt(PlayerDeathReason.ByNPC(NPC.whoAmI), damage, direction);
+		}
+	}
 
 	private static float HitboxDistanceSquared(Rectangle a, Rectangle b)
 	{

@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Plündererzeichen
+		Tooltip:
+			'''
+			Ermöglicht es dir beim Tragen, Dorfbanner zu zerstören und Dorfbewohner anzugreifen
+			Wird ein Dorf provoziert, bleiben seine Bewohner dir gegenüber dauerhaft feindlich
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Dorfbanner
+
+Messages: {
+	HousingClaimedByBanner: Dieses Haus ist durch ein Dorfbanner geschützt und nur für Dorfbewohner bestimmt.
+	BannerProtected: Dieses Dorfbanner ist geschützt. Trage ein Plündererzeichen, um es zu zerstören.
+	VillageHostileForest: "{0} hat das Walddorf provoziert! Seine Bewohner sind nun dauerhaft feindlich."
+	VillageHostileCave: "{0} hat das Höhlendorf provoziert! Seine Bewohner sind nun dauerhaft feindlich."
+}
+
 Projectiles.ResidentArrow.DisplayName: Dorfbewohnerpfeil
 Containers.OutputChest: Dorfertrag

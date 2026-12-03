@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Znak najeźdźcy
+		Tooltip:
+			'''
+			Gdy znajduje się w ekwipunku, pozwala niszczyć sztandary wioski i atakować jej mieszkańców
+			Sprowokowanie wioski sprawia, że jej mieszkańcy stają się wobec ciebie na stałe wrodzy
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Sztandar wioski
+
+Messages: {
+	HousingClaimedByBanner: Ten dom jest oznaczony sztandarem wioski i zarezerwowany wyłącznie dla mieszkańców.
+	BannerProtected: Ten sztandar wioski jest chroniony. Zabierz Znak najeźdźcy, aby go zniszczyć.
+	VillageHostileForest: "{0} sprowokował leśną wioskę! Jej mieszkańcy są teraz na stałe wrodzy."
+	VillageHostileCave: "{0} sprowokował podziemną wioskę! Jej mieszkańcy są teraz na stałe wrodzy."
+}
+
 Projectiles.ResidentArrow.DisplayName: Strzała mieszkańca
 Containers.OutputChest: Plony wioski

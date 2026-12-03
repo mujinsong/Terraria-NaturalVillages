@@ -12,7 +12,7 @@ Surface and underground villages grow one household at a time. Once their homes 
 [*][b]Rancher[/b]: builds and tends bunny, squirrel, or snail cages next to the house.
 [*][b]Melee Guard / Archer[/b]: defend the village from hostile creatures without harming critters.
 [*][b]Hunter[/b]: leaves the village during the day to clear enemies outside its borders.
-[*][b]Town NPC friendly[/b]: vanilla Town NPCs do not move into village houses on their own, but you can still assign them manually with the housing banner.
+[*][b]Village Banners & Raiding[/b]: every village house hangs its clan banner, reserving the room strictly for village residents so vanilla Town NPCs cannot move in. Craft and carry a [b]Raider's Mark[/b] (Work Bench: 10 Wood, 10 Stone Block, 3 Torch) to tear down banners (revoking village ownership) or attack villagers—provoking a village turns it permanently hostile toward you.
 [*][b]Multiplayer[/b]: construction, chests, and villager state are synced by the server.
 [/list]
 
@@ -30,7 +30,7 @@ Source code (MIT): [url=https://github.com/mujinsong/Terraria-NaturalVillages]gi
 [*][b]养殖户[/b]：在房屋旁建造并照看兔子、松鼠或蜗牛笼。
 [*][b]近战士兵 / 远程士兵[/b]：抵御进入村落的敌对生物，不会误伤小动物。
 [*][b]猎户[/b]：白天离开村落，清理边界外的敌人。
-[*][b]兼容原版城镇 NPC[/b]：原版城镇 NPC 不会自动搬进村屋，但仍可用房屋旗帜手动安排入住。
+[*][b]部落旗与敌对系统[/b]：每座村屋落成后都会挂上对应部落旗，仅限村落居民居住、阻止原版城镇 NPC 入住。在工作台制作并随身携带「[b]掠村令[/b]」（10 木材 + 10 石块 + 3 火把）即可拆毁部落旗（解除归属权）或攻击居民；激怒后该村落将对你永久敌对并主动反击。
 [*][b]多人联机[/b]：建造、箱子与居民状态均由服务器同步。
 [/list]
 

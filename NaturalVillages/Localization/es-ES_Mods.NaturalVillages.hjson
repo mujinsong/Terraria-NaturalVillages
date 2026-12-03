@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Marca de saqueador
+		Tooltip:
+			'''
+			Al llevarla en el inventario, permite derribar estandartes de aldea y atacar a los aldeanos
+			Provocar a una aldea vuelve a sus habitantes permanentemente hostiles hacia ti
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Estandarte de aldea
+
+Messages: {
+	HousingClaimedByBanner: Esta casa está reclamada por un estandarte de aldea y reservada para los aldeanos.
+	BannerProtected: Este estandarte de aldea está protegido. Lleva una Marca de saqueador para derribarlo.
+	VillageHostileForest: "{0} ha provocado a la aldea del bosque! Sus habitantes son ahora permanentemente hostiles."
+	VillageHostileCave: "{0} ha provocado a la aldea subterránea! Sus habitantes son ahora permanentemente hostiles."
+}
+
 Projectiles.ResidentArrow.DisplayName: Flecha de aldeano
 Containers.OutputChest: Producción de la aldea

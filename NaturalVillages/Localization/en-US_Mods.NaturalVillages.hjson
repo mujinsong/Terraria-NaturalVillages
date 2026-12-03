@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Raider's Mark
+		Tooltip:
+			'''
+			Allows you to tear down Village Banners and attack village residents while carried
+			Provoking a village turns its residents permanently hostile toward you
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Village Banner
+
+Messages: {
+	HousingClaimedByBanner: This house is claimed by a Village Banner and reserved for village residents.
+	BannerProtected: This Village Banner is protected. Carry a Raider's Mark to tear it down.
+	VillageHostileForest: "{0} has provoked the Forest Village! Its residents are now permanently hostile."
+	VillageHostileCave: "{0} has provoked the Cave Village! Its residents are now permanently hostile."
+}
+
 Projectiles.ResidentArrow.DisplayName: Resident Arrow
 Containers.OutputChest: Villager Output

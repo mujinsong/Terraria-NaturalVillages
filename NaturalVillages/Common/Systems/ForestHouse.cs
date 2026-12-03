@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
+using NaturalVillages.Content.Tiles;
 using Terraria;
 using Terraria.ID;
+using Terraria.ModLoader;
 using Terraria.ObjectData;
 using Terraria.WorldBuilding;
 
@@ -22,7 +24,9 @@ internal static class ForestHouse
 	internal const int Height = 8;
 	internal const int WorkAreaWidth = 3;
 	internal const int FoundationDepth = 7;
+	internal const int BannerHeight = 3;
 	internal static readonly Point Home = new(3, Height - 1);
+	internal static readonly Point BannerOffset = new(6, 1);
 
 	private const int MaximumRelief = 5;
 	private const int DoorTop = Height - 4;
@@ -484,7 +488,7 @@ internal static class ForestHouse
 	{
 		HouseStage.Frame => BuildFrame(origin, underground),
 		HouseStage.Walls => BuildWalls(origin, underground),
-		HouseStage.Furnishings => BuildFurnishings(origin),
+		HouseStage.Furnishings => BuildFurnishings(origin, underground),
 		_ => false,
 	};
 
@@ -565,7 +569,7 @@ internal static class ForestHouse
 		return true;
 	}
 
-	private static bool BuildFurnishings(Point origin)
+	private static bool BuildFurnishings(Point origin, bool underground)
 	{
 		bool doorOpen = !GetOpenDoorBounds(origin).IsEmpty;
 		foreach (Furnishing furnishing in Furniture)
@@ -581,7 +585,58 @@ internal static class ForestHouse
 			}
 		}
 
+		return TryPlaceBanner(origin, underground);
+	}
+
+	internal static bool HasBanner(Point origin)
+	{
+		int bannerType = ModContent.TileType<VillageBanner>();
+		int x = origin.X + BannerOffset.X;
+		int topY = origin.Y + BannerOffset.Y;
+		for (int dy = 0; dy < BannerHeight; dy++)
+		{
+			int y = topY + dy;
+			if (!WorldGen.InWorld(x, y, 1))
+			{
+				return false;
+			}
+
+			Tile tile = Main.tile[x, y];
+			if (!tile.HasUnactuatedTile || tile.TileType != bannerType)
+			{
+				return false;
+			}
+		}
+
 		return true;
+	}
+
+	internal static bool TryPlaceBanner(Point origin, bool underground)
+	{
+		if (HasBanner(origin))
+		{
+			return true;
+		}
+
+		int x = origin.X + BannerOffset.X;
+		int topY = origin.Y + BannerOffset.Y;
+		if (!WorldGen.InWorld(x, topY - 1, 2) || !WorldGen.SolidTile(x, topY - 1))
+		{
+			return false;
+		}
+
+		for (int dy = 0; dy < BannerHeight; dy++)
+		{
+			Tile tile = Main.tile[x, topY + dy];
+			if (tile.HasTile || HasOtherObstruction(tile))
+			{
+				return false;
+			}
+		}
+
+		int style = underground ? VillageBanner.CaveStyle : VillageBanner.ForestStyle;
+		WorldGen.PlaceObject(x, topY, ModContent.TileType<VillageBanner>(), mute: true, style: style);
+		return HasBanner(origin);
 	}
 
 	private static Rectangle GetOpenDoorBounds(Point origin)
@@ -681,31 +736,22 @@ internal static class ForestHouse
 		return null;
 	}
 
-	internal static bool IsHabitable(Point origin)
+	internal static bool IsHabitable(Point origin, bool requireBanner = true)
 	{
 		bool previousTrapdoorSolid = Main.tileSolid[TileID.TrapdoorClosed];
+		bool previousChecking = VillageSystem.CheckingVillageHouse;
 		Main.tileSolid[TileID.TrapdoorClosed] = true;
-		List<int>? housedTownNpcs = null;
+		VillageSystem.CheckingVillageHouse = true;
 		try
 		{
 			if (FindRoomCheckStart(origin) is not Point roomStart
 				|| !WorldGen.StartRoomCheck(roomStart.X, roomStart.Y)
+				|| (requireBanner && !VillageSystem.HasVillageBannerInCheckedRoom())
 				|| WorldGen.houseTile[TileID.StinkbugHousingBlocker]
 				|| WorldGen.houseTile[TileID.StinkbugHousingBlockerEcho]
 				|| !WorldGen.RoomNeeds(NPCID.Guide))
 			{
 				return false;
-			}
-
-			for (int i = 0; i < Main.maxNPCs; i++)
-			{
-				NPC npc = Main.npc[i];
-				if (npc is { active: true, townNPC: true, homeless: false })
-				{
-					housedTownNpcs ??= [];
-					housedTownNpcs.Add(i);
-					npc.homeless = true;
-				}
 			}
 
 			WorldGen.ScoreRoom(npcTypeAskingToScoreRoom: NPCID.Guide);
@@ -714,13 +760,7 @@ internal static class ForestHouse
 		finally
 		{
 			Main.tileSolid[TileID.TrapdoorClosed] = previousTrapdoorSolid;
-			if (housedTownNpcs is not null)
-			{
-				foreach (int index in housedTownNpcs)
-				{
-					Main.npc[index].homeless = false;
-				}
-			}
+			VillageSystem.CheckingVillageHouse = previousChecking;
 		}
 	}
 
@@ -769,6 +809,11 @@ internal static class ForestHouse
 	{
 		if (stage == HouseStage.Furnishings)
 		{
+			if (x == BannerOffset.X && y >= BannerOffset.Y && y < BannerOffset.Y + BannerHeight)
+			{
+				return ModContent.TileType<VillageBanner>();
+			}
+
 			foreach (Furnishing furniture in Furniture)
 			{
 				if (furniture.Bounds.Contains(x, y))

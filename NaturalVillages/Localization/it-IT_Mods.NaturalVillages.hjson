@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Marchio del predone
+		Tooltip:
+			'''
+			Permette di abbattere gli stendardi del villaggio e attaccare gli abitanti mentre è nell'inventario
+			Provocare un villaggio rende i suoi abitanti permanentemente ostili verso di te
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Stendardo del villaggio
+
+Messages: {
+	HousingClaimedByBanner: Questa casa espone uno stendardo del villaggio ed è riservata agli abitanti.
+	BannerProtected: Questo stendardo del villaggio è protetto. Porta con te un Marchio del predone per abbatterlo.
+	VillageHostileForest: "{0} ha provocato il villaggio della foresta! I suoi abitanti sono ora permanentemente ostili."
+	VillageHostileCave: "{0} ha provocato il villaggio sotterraneo! I suoi abitanti sono ora permanentemente ostili."
+}
+
 Projectiles.ResidentArrow.DisplayName: Freccia dell'abitante
 Containers.OutputChest: Prodotti del villaggio

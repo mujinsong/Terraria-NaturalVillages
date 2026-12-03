@@ -1,10 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Microsoft.Xna.Framework;
+using NaturalVillages.Common.Players;
 using NaturalVillages.Content.NPCs;
+using NaturalVillages.Content.Tiles;
 using Terraria;
+using Terraria.Chat;
 using Terraria.DataStructures;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 using Terraria.WorldBuilding;
@@ -18,10 +23,20 @@ public sealed class VillageSystem : ModSystem
 	private const double FirstStageDelay = 45 * 60;
 	private const double StageDelay = 22 * 60;
 	private const double RetryDelay = 5 * 60;
+	private const int ResidentRespawnDelay = 60 * 60;
+	private const int BannerHintDelay = 180;
 	private const int GrowthChecks = 4;
 
-	private static int autoTownNpcSpawnDepth;
-	private static int quickFindHomeDepth;
+	private enum PacketType : byte
+	{
+		RequestHostilitySync = 1,
+		SyncHostility = 2,
+	}
+
+	internal static bool CheckingVillageHouse;
+	private static int activeTilePlayer = -1;
+	private static readonly Dictionary<int, HashSet<string>> clientHostilePlayers = [];
+
 	private readonly List<Village> villages = [];
 	private readonly List<Rectangle> plots = [];
 	private bool surveyedForest;
@@ -32,20 +47,23 @@ public sealed class VillageSystem : ModSystem
 
 	public override void Load()
 	{
-		On_WorldGen.TrySpawningTownNPC += TrackAutoTownNpcSpawn;
-		On_WorldGen.QuickFindHome += TrackQuickFindHome;
-		On_WorldGen.ScoreRoom += FilterQuickFindHomeRoomScore;
-		On_WorldGen.IsThereASpawnablePrioritizedTownNPC += FilterAutoTownNpcSpawnCandidate;
+		On_WorldGen.MoveTownNPC += FilterMoveTownNpcWithBanner;
+		On_WorldGen.ScoreRoom += FilterScoreRoomWithBanner;
+		On_WorldGen.KillTile += ProtectVillageBannerKillTile;
+		On_MessageBuffer.GetData += TrackTileManipulationPlayer;
+		On_Wiring.DeActive += ProtectBannerCeilingActuation;
 	}
 
 	public override void Unload()
 	{
-		On_WorldGen.TrySpawningTownNPC -= TrackAutoTownNpcSpawn;
-		On_WorldGen.QuickFindHome -= TrackQuickFindHome;
-		On_WorldGen.ScoreRoom -= FilterQuickFindHomeRoomScore;
-		On_WorldGen.IsThereASpawnablePrioritizedTownNPC -= FilterAutoTownNpcSpawnCandidate;
-		autoTownNpcSpawnDepth = 0;
-		quickFindHomeDepth = 0;
+		On_WorldGen.MoveTownNPC -= FilterMoveTownNpcWithBanner;
+		On_WorldGen.ScoreRoom -= FilterScoreRoomWithBanner;
+		On_WorldGen.KillTile -= ProtectVillageBannerKillTile;
+		On_MessageBuffer.GetData -= TrackTileManipulationPlayer;
+		On_Wiring.DeActive -= ProtectBannerCeilingActuation;
+		CheckingVillageHouse = false;
+		activeTilePlayer = -1;
+		clientHostilePlayers.Clear();
 	}
 
 	public override void OnWorldLoad() => Reset();
@@ -77,6 +95,7 @@ public sealed class VillageSystem : ModSystem
 			SurveyCave(null);
 		}
 
+		MigrateVillageBanners();
 		wasDay = Main.dayTime;
 	}
 
@@ -101,31 +120,39 @@ public sealed class VillageSystem : ModSystem
 		{
 			foreach (Household household in village.Households)
 			{
-				if (household.Stage != HouseStage.Complete)
+				if (household.RespawnTicks > 0)
 				{
-					UpdateConstruction(village, household);
+					household.RespawnTicks--;
 				}
-				else if (!household.Occupied && refreshResidents)
+
+				if (!household.Revoked)
 				{
-					TryOccupy(village, household);
-				}
-				else if (household.Occupied && Main.dayTime && IsLivelihood(household.Role) && household.LastWorkDay < gameDay)
-				{
-					if (household.WorkRetryTicks > 0)
+					if (household.Stage != HouseStage.Complete)
 					{
-						household.WorkRetryTicks--;
+						UpdateConstruction(village, household);
 					}
-					else
+					else if (!household.Occupied && refreshResidents)
 					{
-						household.WorkTarget = VillageLivelihood.TryWork(household.Role, household.Origin,
-							village.Underground, village.Territory, plots, household.WorkData, out bool completed);
-						if (completed)
+						TryOccupy(village, household);
+					}
+					else if (household.Occupied && Main.dayTime && IsLivelihood(household.Role) && household.LastWorkDay < gameDay)
+					{
+						if (household.WorkRetryTicks > 0)
 						{
-							household.LastWorkDay = gameDay;
+							household.WorkRetryTicks--;
 						}
 						else
 						{
-							household.WorkRetryTicks = (int)RetryDelay;
+							household.WorkTarget = VillageLivelihood.TryWork(household.Role, household.Origin,
+								village.Underground, village.Territory, plots, household.WorkData, out bool completed);
+							if (completed)
+							{
+								household.LastWorkDay = gameDay;
+							}
+							else
+							{
+								household.WorkRetryTicks = (int)RetryDelay;
+							}
 						}
 					}
 				}
@@ -167,6 +194,7 @@ public sealed class VillageSystem : ModSystem
 					["HouseY"] = household.Origin.Y,
 					["Stage"] = (int)household.Stage,
 					["Occupied"] = household.Occupied,
+					["Revoked"] = household.Revoked,
 					["TimeRemaining"] = household.TimeRemaining,
 					["Role"] = (int)household.Role,
 					["LastWorkDay"] = household.LastWorkDay,
@@ -186,6 +214,7 @@ public sealed class VillageSystem : ModSystem
 				["Id"] = village.Id,
 				["Underground"] = village.Underground,
 				["Households"] = residents,
+				["HostilePlayers"] = new List<string>(village.HostilePlayers),
 			});
 		}
 
@@ -202,20 +231,35 @@ public sealed class VillageSystem : ModSystem
 
 		if (!tag.ContainsKey("Villages"))
 		{
-			LoadVillage(ForestVillageId, underground: false, [tag]);
+			LoadVillage(ForestVillageId, underground: false, [tag], null);
 			return;
 		}
 
 		foreach (TagCompound data in tag.GetList<TagCompound>("Villages"))
 		{
 			bool underground = data.GetBool("Underground");
-			LoadVillage(underground ? CaveVillageId : ForestVillageId, underground, data.GetList<TagCompound>("Households"));
+			IList<string>? hostilePlayers = data.ContainsKey("HostilePlayers")
+				? data.GetList<string>("HostilePlayers")
+				: null;
+			LoadVillage(underground ? CaveVillageId : ForestVillageId, underground,
+				data.GetList<TagCompound>("Households"), hostilePlayers);
 		}
 	}
 
-	private void LoadVillage(int id, bool underground, IList<TagCompound> residents)
+	private void LoadVillage(int id, bool underground, IList<TagCompound> residents, IList<string>? hostilePlayers)
 	{
 		Village village = new(id, underground);
+		if (hostilePlayers is not null)
+		{
+			foreach (string playerName in hostilePlayers)
+			{
+				if (!string.IsNullOrWhiteSpace(playerName))
+				{
+					village.HostilePlayers.Add(playerName);
+				}
+			}
+		}
+
 		var usedIds = new HashSet<int>();
 		foreach (TagCompound data in residents)
 		{
@@ -231,10 +275,12 @@ public sealed class VillageSystem : ModSystem
 			}
 
 			var stage = (HouseStage)Math.Clamp(data.GetInt("Stage"), (int)HouseStage.Frame, (int)HouseStage.Complete);
-			bool occupied = stage == HouseStage.Complete && (!data.ContainsKey("Occupied") || data.GetBool("Occupied"));
+			bool revoked = data.GetBool("Revoked");
+			bool occupied = !revoked && stage == HouseStage.Complete
+				&& (!data.ContainsKey("Occupied") || data.GetBool("Occupied"));
 			int storedRole = data.GetInt("Role");
 			ResidentRole role = Enum.IsDefined((ResidentRole)storedRole) ? (ResidentRole)storedRole : ResidentRole.Ordinary;
-			if (!occupied || !underground && role == ResidentRole.Miner)
+			if ((!occupied && !revoked) || (!underground && role == ResidentRole.Miner))
 			{
 				role = ResidentRole.Ordinary;
 			}
@@ -253,6 +299,7 @@ public sealed class VillageSystem : ModSystem
 			{
 				Stage = stage,
 				Occupied = occupied,
+				Revoked = revoked,
 				TimeRemaining = double.IsFinite(delay) ? Math.Max(0, delay) : 0,
 				Role = role,
 				LastWorkDay = data.ContainsKey("LastWorkDay") ? data.GetInt("LastWorkDay") : -1,
@@ -277,17 +324,405 @@ public sealed class VillageSystem : ModSystem
 		}
 	}
 
+	private void MigrateVillageBanners()
+	{
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				if (household.Revoked || household.Stage != HouseStage.Complete || ForestHouse.HasBanner(household.Origin))
+				{
+					continue;
+				}
+
+				List<int>? temporarilyEvicted = TemporarilyEvictVanillaTownNpcs(household.Origin);
+				bool migrated = ForestHouse.IsHabitable(household.Origin, requireBanner: false)
+					&& ForestHouse.TryPlaceBanner(household.Origin, village.Underground);
+				if (migrated)
+				{
+					Mod.Logger.Info(
+						$"Migrated village {village.Id}, household {household.Id} with clan banner at ({household.Origin.X}, {household.Origin.Y}).");
+				}
+				else if (temporarilyEvicted is not null)
+				{
+					foreach (int npcIndex in temporarilyEvicted)
+					{
+						Main.npc[npcIndex].homeless = false;
+					}
+				}
+			}
+		}
+	}
+
+	private static List<int>? TemporarilyEvictVanillaTownNpcs(Point origin)
+	{
+		Rectangle bounds = new(origin.X, origin.Y, ForestHouse.Width, ForestHouse.Height);
+		List<int>? evicted = null;
+		for (int i = 0; i < Main.maxNPCs; i++)
+		{
+			NPC npc = Main.npc[i];
+			if (npc is { active: true, townNPC: true, homeless: false }
+				&& bounds.Contains(npc.homeTileX, npc.homeTileY))
+			{
+				evicted ??= [];
+				evicted.Add(i);
+				npc.homeless = true;
+			}
+		}
+
+		return evicted;
+	}
+
 	private void Reset()
 	{
 		villages.Clear();
 		plots.Clear();
+		clientHostilePlayers.Clear();
 		surveyedForest = false;
 		surveyedCave = false;
 		gameDay = 0;
 		growthChecksToday = 0;
 		wasDay = false;
-		autoTownNpcSpawnDepth = 0;
-		quickFindHomeDepth = 0;
+		CheckingVillageHouse = false;
+		activeTilePlayer = -1;
+	}
+
+	internal static bool HasVillageBannerInCheckedRoom()
+	{
+		int bannerType = ModContent.TileType<VillageBanner>();
+		return bannerType >= TileID.Count
+			&& WorldGen.houseTile is not null
+			&& bannerType < WorldGen.houseTile.Length
+			&& WorldGen.houseTile[bannerType];
+	}
+
+	internal static bool CanCurrentActorBreakBanner(int tileX, int tileY, bool notify)
+	{
+		Player? actor = ResolveBannerActor(tileX, tileY);
+		if (actor is null)
+		{
+			return false;
+		}
+
+		if (VillagePlayer.CanHostileVillagers(actor))
+		{
+			return true;
+		}
+
+		bool hasModPlayer = actor.TryGetModPlayer(out VillagePlayer? villagePlayer);
+		if (notify && (!hasModPlayer || villagePlayer!.BannerHintCooldown <= 0))
+		{
+			if (hasModPlayer)
+			{
+				villagePlayer!.BannerHintCooldown = BannerHintDelay;
+			}
+
+			if (Main.netMode == NetmodeID.Server)
+			{
+				if (actor.whoAmI >= 0 && actor.whoAmI < Netplay.Clients.Length && Netplay.Clients[actor.whoAmI].IsActive)
+				{
+					ChatHelper.SendChatMessageToClient(
+						NetworkText.FromKey("Mods.NaturalVillages.Messages.BannerProtected"),
+						new Color(255, 220, 110), actor.whoAmI);
+				}
+			}
+			else if (actor.whoAmI == Main.myPlayer)
+			{
+				Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.BannerProtected"), 255, 220, 110);
+			}
+		}
+
+		return false;
+	}
+
+	internal static void OnBannerDestroyed(int tileX, int tileY)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		if (!system.TryFindHouseholdForBanner(tileX, tileY, out Village? village, out Household? household)
+			|| village is null || household is null)
+		{
+			return;
+		}
+
+		if (!household.Revoked)
+		{
+			household.Revoked = true;
+			if (household.Occupied)
+			{
+				household.Occupied = false;
+				village.Occupied = Math.Max(0, village.Occupied - 1);
+			}
+
+			household.WorkTarget = null;
+			household.RespawnTicks = 0;
+			system.Mod.Logger.Info(
+				$"Village {village.Id}, household {household.Id} banner destroyed at ({tileX}, {tileY}); house ownership revoked.");
+		}
+
+		Player? actor = ResolveBannerActor(tileX, tileY);
+		if (actor is not null)
+		{
+			system.MarkVillageHostile(village, actor);
+		}
+	}
+
+	internal static void MarkVillageHostileById(int villageId, Player? player)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient || villageId <= 0 || player is null)
+		{
+			return;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? village = system.FindVillage(villageId);
+		if (village is not null)
+		{
+			system.MarkVillageHostile(village, player);
+		}
+	}
+
+	internal static bool IsHostileToPlayer(int villageId, Player? player)
+	{
+		if (villageId <= 0 || player is null || !player.active || string.IsNullOrWhiteSpace(player.name))
+		{
+			return false;
+		}
+
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return clientHostilePlayers.TryGetValue(villageId, out HashSet<string>? hostile)
+				&& hostile.Contains(player.name);
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? village = system.FindVillage(villageId);
+		return village is not null && village.HostilePlayers.Contains(player.name);
+	}
+
+	internal static void OnResidentKilled(int villageId, int householdId)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient || villageId <= 0 || householdId <= 0)
+		{
+			return;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? village = system.FindVillage(villageId);
+		if (village is null)
+		{
+			return;
+		}
+
+		foreach (Household household in village.Households)
+		{
+			if (household.Id != householdId)
+			{
+				continue;
+			}
+
+			household.Actor = null;
+			if (!household.Revoked)
+			{
+				household.RespawnTicks = ResidentRespawnDelay;
+				system.Mod.Logger.Info(
+					$"Village {village.Id}, household {household.Id} resident killed; respawn cooldown started.");
+			}
+
+			return;
+		}
+	}
+
+	internal static void RequestHostilitySync()
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
+		packet.Write((byte)PacketType.RequestHostilitySync);
+		packet.Send();
+	}
+
+	internal static void HandlePacket(BinaryReader reader, int whoAmI)
+	{
+		var packetType = (PacketType)reader.ReadByte();
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		switch (packetType)
+		{
+			case PacketType.RequestHostilitySync:
+				if (Main.netMode == NetmodeID.Server)
+				{
+					system.SendHostilitySync(whoAmI);
+				}
+				break;
+
+			case PacketType.SyncHostility:
+				if (Main.netMode == NetmodeID.MultiplayerClient)
+				{
+					ReceiveHostilitySync(reader);
+				}
+				break;
+		}
+	}
+
+	private void SendHostilitySync(int toClient = -1)
+	{
+		if (Main.netMode != NetmodeID.Server)
+		{
+			return;
+		}
+
+		ModPacket packet = Mod.GetPacket();
+		packet.Write((byte)PacketType.SyncHostility);
+		packet.Write(villages.Count);
+		foreach (Village village in villages)
+		{
+			packet.Write(village.Id);
+			packet.Write(village.HostilePlayers.Count);
+			foreach (string name in village.HostilePlayers)
+			{
+				packet.Write(name);
+			}
+		}
+
+		packet.Send(toClient);
+	}
+
+	private static void ReceiveHostilitySync(BinaryReader reader)
+	{
+		clientHostilePlayers.Clear();
+		int villageCount = reader.ReadInt32();
+		for (int i = 0; i < villageCount; i++)
+		{
+			int villageId = reader.ReadInt32();
+			int playerCount = reader.ReadInt32();
+			var players = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			for (int j = 0; j < playerCount; j++)
+			{
+				string name = reader.ReadString();
+				if (!string.IsNullOrWhiteSpace(name))
+				{
+					players.Add(name);
+				}
+			}
+
+			clientHostilePlayers[villageId] = players;
+		}
+	}
+
+	private void MarkVillageHostile(Village village, Player player)
+	{
+		if (string.IsNullOrWhiteSpace(player.name) || !village.HostilePlayers.Add(player.name))
+		{
+			return;
+		}
+
+		Mod.Logger.Info($"Village {village.Id} is now permanently hostile toward '{player.name}'.");
+		string messageKey = village.Underground
+			? "Mods.NaturalVillages.Messages.VillageHostileCave"
+			: "Mods.NaturalVillages.Messages.VillageHostileForest";
+		if (Main.netMode == NetmodeID.Server)
+		{
+			ChatHelper.BroadcastChatMessage(NetworkText.FromKey(messageKey, player.name), new Color(255, 75, 75));
+			SendHostilitySync();
+		}
+		else
+		{
+			Main.NewText(Language.GetTextValue(messageKey, player.name), 255, 75, 75);
+		}
+	}
+
+	private Village? FindVillage(int villageId)
+	{
+		foreach (Village village in villages)
+		{
+			if (village.Id == villageId)
+			{
+				return village;
+			}
+		}
+
+		return null;
+	}
+
+	private bool TryFindHouseholdForBanner(int tileX, int tileY, out Village? matchedVillage, out Household? matchedHousehold)
+	{
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				if (household.Origin.X + ForestHouse.BannerOffset.X == tileX
+					&& household.Origin.Y + ForestHouse.BannerOffset.Y == tileY)
+				{
+					matchedVillage = village;
+					matchedHousehold = household;
+					return true;
+				}
+			}
+		}
+
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				Rectangle bounds = new(household.Origin.X, household.Origin.Y, ForestHouse.Width, ForestHouse.Height);
+				if (bounds.Contains(tileX, tileY))
+				{
+					matchedVillage = village;
+					matchedHousehold = household;
+					return true;
+				}
+			}
+		}
+
+		matchedVillage = null;
+		matchedHousehold = null;
+		return false;
+	}
+
+	private static Player? ResolveBannerActor(int tileX, int tileY)
+	{
+		if (Main.netMode != NetmodeID.Server)
+		{
+			Player local = Main.LocalPlayer;
+			return local is { active: true, dead: false } ? local : null;
+		}
+
+		if (activeTilePlayer >= 0 && activeTilePlayer < Main.maxPlayers)
+		{
+			Player sender = Main.player[activeTilePlayer];
+			if (sender is { active: true, dead: false })
+			{
+				return sender;
+			}
+		}
+
+		Vector2 tileCenter = new(tileX * 16f + 8f, tileY * 16f + 8f);
+		const float maxRangeSquared = (24f * 16f) * (24f * 16f);
+		Player? closest = null;
+		float bestDistance = maxRangeSquared;
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (player.dead)
+			{
+				continue;
+			}
+
+			float distance = Vector2.DistanceSquared(player.Center, tileCenter);
+			if (distance <= bestDistance)
+			{
+				bestDistance = distance;
+				closest = player;
+			}
+		}
+
+		return closest;
 	}
 
 	private void SurveyForest(StructureMap? structures)
@@ -355,16 +790,19 @@ public sealed class VillageSystem : ModSystem
 		for (int i = 0; i < villages.Count; i++)
 		{
 			Village village = villages[(firstVillage + i) % villages.Count];
-			if (village.Occupied != village.Households.Count)
+			List<Point> anchors = [];
+			foreach (Household household in village.Households)
 			{
-				continue;
+				if (!household.Revoked)
+				{
+					anchors.Add(new Point(household.Origin.X + ForestHouse.Width / 2,
+						household.Origin.Y + ForestHouse.Height / 2));
+				}
 			}
 
-			var anchors = new Point[village.Households.Count];
-			for (int h = 0; h < village.Households.Count; h++)
+			if (anchors.Count == 0 || village.Occupied != anchors.Count)
 			{
-				Point householdOrigin = village.Households[h].Origin;
-				anchors[h] = new Point(householdOrigin.X + ForestHouse.Width / 2, householdOrigin.Y + ForestHouse.Height / 2);
+				continue;
 			}
 
 			if (ForestHouse.FindNewSite(anchors, village.Underground, CanReserve) is Point origin)
@@ -467,6 +905,11 @@ public sealed class VillageSystem : ModSystem
 		int ranged = 0;
 		foreach (Household other in village.Households)
 		{
+			if (other.Revoked)
+			{
+				continue;
+			}
+
 			if (other.Role == ResidentRole.MeleeSoldier)
 			{
 				melee++;
@@ -511,6 +954,49 @@ public sealed class VillageSystem : ModSystem
 	private static void UpdateResident(Village village, Household household)
 	{
 		NPC? resident = household.GetResident();
+		if (household.Revoked)
+		{
+			if (resident is null)
+			{
+				return;
+			}
+
+			const int despawnRange = 96 * 16;
+			bool nearPlayer = false;
+			foreach (Player player in Main.ActivePlayers)
+			{
+				if (!player.dead && Vector2.DistanceSquared(player.Center, resident.Center) <= despawnRange * despawnRange)
+				{
+					nearPlayer = true;
+					break;
+				}
+			}
+
+			if (!nearPlayer)
+			{
+				DeactivateResident(household, resident);
+				return;
+			}
+
+			if (resident.ai[3] != 0)
+			{
+				resident.ai[3] = 0;
+				resident.netUpdate = true;
+			}
+
+			Rectangle revokedTiles = village.Territory;
+			Rectangle revokedPixels = new(revokedTiles.X * 16, revokedTiles.Y * 16,
+				revokedTiles.Width * 16, revokedTiles.Height * 16);
+			household.Actor!.SetIdentity(village.Id, household.Id);
+			household.Actor!.SetWork(household.Role, null, revokedPixels);
+			return;
+		}
+
+		if (resident is null && household.RespawnTicks > 0)
+		{
+			return;
+		}
+
 		Point origin = household.Origin;
 		Point defaultHomeTile = origin + ForestHouse.Home;
 		Vector2 defaultHome = new(defaultHomeTile.X * 16 + 8, defaultHomeTile.Y * 16);
@@ -650,6 +1136,7 @@ public sealed class VillageSystem : ModSystem
 		{
 			activeWork = null;
 		}
+		household.Actor!.SetIdentity(village.Id, household.Id);
 		household.Actor!.SetWork(household.Role, activeWork, pixels);
 	}
 
@@ -728,115 +1215,89 @@ public sealed class VillageSystem : ModSystem
 		ForestHouse.FindIndoorHomePosition(origin, VillageResident.HitboxWidth, VillageResident.HitboxHeight).HasValue
 		&& ForestHouse.IsHabitable(origin);
 
-	private static void TrackAutoTownNpcSpawn(On_WorldGen.orig_TrySpawningTownNPC original, int x, int y)
+	private static bool FilterMoveTownNpcWithBanner(On_WorldGen.orig_MoveTownNPC original, int x, int y, int n)
 	{
-		autoTownNpcSpawnDepth++;
-		try
+		if (!CheckingVillageHouse && WorldGen.StartRoomCheck(x, y) && HasVillageBannerInCheckedRoom())
 		{
-			original(x, y);
+			Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.HousingClaimedByBanner"), 255, 240, 20);
+			return false;
 		}
-		finally
-		{
-			autoTownNpcSpawnDepth--;
-		}
+
+		return original(x, y, n);
 	}
 
-	private static void TrackQuickFindHome(On_WorldGen.orig_QuickFindHome original, int npc)
-	{
-		quickFindHomeDepth++;
-		try
-		{
-			original(npc);
-		}
-		finally
-		{
-			quickFindHomeDepth--;
-		}
-	}
-
-	private static void FilterQuickFindHomeRoomScore(On_WorldGen.orig_ScoreRoom original, int ignoreNPC,
+	private static void FilterScoreRoomWithBanner(On_WorldGen.orig_ScoreRoom original, int ignoreNPC,
 		int npcTypeAskingToScoreRoom)
 	{
-		if (quickFindHomeDepth > 0)
+		if (!CheckingVillageHouse && HasVillageBannerInCheckedRoom())
 		{
-			int homeX = -1;
-			int homeY = -1;
-			if (ignoreNPC >= 0 && ignoreNPC < Main.maxNPCs && Main.npc[ignoreNPC].active)
-			{
-				homeX = Main.npc[ignoreNPC].homeTileX;
-				homeY = Main.npc[ignoreNPC].homeTileY;
-			}
-
-			if (ModContent.GetInstance<VillageSystem>()
-				.IsTestedRoomBlockedForAutoTownNpc(npcTypeAskingToScoreRoom, -1, -1, homeX, homeY))
-			{
-				WorldGen.hiScore = 0;
-				return;
-			}
+			WorldGen.hiScore = 0;
+			return;
 		}
 
 		original(ignoreNPC, npcTypeAskingToScoreRoom);
 	}
 
-	private static bool FilterAutoTownNpcSpawnCandidate(
-		On_WorldGen.orig_IsThereASpawnablePrioritizedTownNPC original, int x, int y, ref bool canSpawnNewTownNPC)
+	private static void TrackTileManipulationPlayer(On_MessageBuffer.orig_GetData original, MessageBuffer self,
+		int start, int length, out int messageType)
 	{
-		if (autoTownNpcSpawnDepth <= 0)
+		if (Main.netMode == NetmodeID.Server && start >= 0 && start < self.readBuffer.Length
+			&& self.readBuffer[start] == MessageID.TileManipulation)
 		{
-			return original(x, y, ref canSpawnNewTownNPC);
+			int previousPlayer = activeTilePlayer;
+			activeTilePlayer = self.whoAmI;
+			try
+			{
+				original(self, start, length, out messageType);
+			}
+			finally
+			{
+				activeTilePlayer = previousPlayer;
+			}
+
+			return;
 		}
 
-		int savedPrioritized = WorldGen.prioritizedTownNPCType;
-		bool savedCanSpawn = canSpawnNewTownNPC;
-		bool result = original(x, y, ref canSpawnNewTownNPC);
-		if (result && ModContent.GetInstance<VillageSystem>()
-			.IsTestedRoomBlockedForAutoTownNpc(WorldGen.prioritizedTownNPCType, x, y))
-		{
-			WorldGen.prioritizedTownNPCType = savedPrioritized;
-			canSpawnNewTownNPC = savedCanSpawn;
-			return false;
-		}
-
-		return result;
+		original(self, start, length, out messageType);
 	}
 
-	private bool IsTestedRoomBlockedForAutoTownNpc(int npcType, int candidateX = -1, int candidateY = -1,
-		int existingHomeX = -1, int existingHomeY = -1)
+	private static void ProtectBannerCeilingActuation(On_Wiring.orig_DeActive original, int i, int j)
 	{
-		int width = Math.Max(1, WorldGen.roomX2 - WorldGen.roomX1 + 1);
-		int height = Math.Max(1, WorldGen.roomY2 - WorldGen.roomY1 + 1);
-		Rectangle testedRoom = new(WorldGen.roomX1, WorldGen.roomY1, width, height);
-		bool intersectsVillageHouse = false;
-		foreach (Village village in villages)
+		if (VillageBannerAnchorGuard.IsBannerCeilingAnchor(i, j))
 		{
-			foreach (Household household in village.Households)
+			return;
+		}
+
+		original(i, j);
+	}
+
+	private static void ProtectVillageBannerKillTile(On_WorldGen.orig_KillTile original, int i, int j,
+		bool fail, bool effectOnly, bool noItem)
+	{
+		if (!fail && !effectOnly && WorldGen.InWorld(i, j, 1))
+		{
+			Tile tile = Main.tile[i, j];
+			if (tile.HasTile)
 			{
-				Rectangle houseInterior = new(household.Origin.X + 1, household.Origin.Y + 1,
-					ForestHouse.Width - 2, ForestHouse.Height - 2);
-				bool insideCandidate = candidateX >= 0 && candidateY > 0
-					&& houseInterior.Contains(candidateX, candidateY - 1);
-				if (!testedRoom.Intersects(houseInterior) && !insideCandidate)
+				int bannerType = ModContent.TileType<VillageBanner>();
+				bool blockedBanner = tile.TileType == bannerType && !CanCurrentActorBreakBanner(i, j, notify: true);
+				bool blockedAnchor = !blockedBanner && tile.TileType != bannerType
+					&& VillageBannerAnchorGuard.IsBannerCeilingAnchor(i, j)
+					&& !CanCurrentActorBreakBanner(i, j + 1, notify: true);
+				if (blockedBanner || blockedAnchor)
 				{
-					continue;
-				}
+					if (Main.netMode == NetmodeID.Server && activeTilePlayer >= 0
+						&& activeTilePlayer < Netplay.Clients.Length && Netplay.Clients[activeTilePlayer].IsActive)
+					{
+						NetMessage.SendTileSquare(activeTilePlayer, i, j, 1, 4);
+					}
 
-				intersectsVillageHouse = true;
-				Rectangle houseBounds = new(household.Origin.X, household.Origin.Y,
-					ForestHouse.Width, ForestHouse.Height);
-				if (existingHomeX >= 0 && existingHomeY >= 0 && houseBounds.Contains(existingHomeX, existingHomeY))
-				{
-					return false;
-				}
-
-				if (npcType > 0 && WorldGen.TownManager.HasRoom(npcType, out Point assignedRoom)
-					&& houseBounds.Contains(assignedRoom))
-				{
-					return false;
+					return;
 				}
 			}
 		}
 
-		return intersectsVillageHouse;
+		original(i, j, fail, effectOnly, noItem);
 	}
 
 	private enum CareerTrack
@@ -852,6 +1313,7 @@ public sealed class VillageSystem : ModSystem
 		internal int Id { get; } = id;
 		internal bool Underground { get; } = underground;
 		internal List<Household> Households { get; } = [];
+		internal HashSet<string> HostilePlayers { get; } = new(StringComparer.OrdinalIgnoreCase);
 		internal Rectangle Bounds;
 		internal int Occupied;
 
@@ -872,7 +1334,9 @@ public sealed class VillageSystem : ModSystem
 		internal Point Origin { get; } = origin;
 		internal HouseStage Stage;
 		internal bool Occupied;
+		internal bool Revoked;
 		internal double TimeRemaining = FirstStageDelay;
+		internal int RespawnTicks;
 		internal ResidentRole Role;
 		internal int LastWorkDay = -1;
 		internal int WorkRetryTicks;

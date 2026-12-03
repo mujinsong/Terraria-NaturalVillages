@@ -21,8 +21,10 @@ An open-source Terraria (tModLoader 1.4.4) mod that adds organic surface and und
   - **养殖户（Rancher）**：在屋旁安全空地布置并照看小动物笼（地表兔子/松鼠，地下蜗牛），修剪杂草并支持捕获领地内自然生成的小动物补齐笼位。
   - **近战/远程士兵（Melee Guard / Archer）**：巡逻并反击侵入村落领地的敌对生物，使用精确碰撞箱测距且不误伤和平小动物。
   - **猎户（Hunter）**：白天沿可行路径走出村落边界，在外围清剿敌对生物，夜晚返回居所。
-- **原版城镇 NPC 友好共存 / Vanilla Town NPC Coexistence**
-  - 阻止原版城镇 NPC 自动抢占村屋（含 `QuickFindHome` 邻房损毁滑入防护），但不干扰玩家紧邻建房、房屋查询（`?`）或手动挂旗入住，村屋在原版 NPC 入住后仍保持宜居状态。
+- **部落旗、掠村令与永久敌对 / Village Banners, Raider's Mark & Permanent Hostility**
+  - 每座村屋在「家具」阶段会自动在天花板中央挂上对应的**部落旗（Village Banner）**（森林绿金纹章 / 洞穴蓝晶纹章），使该房屋仅限村落居民居住，彻底禁止原版城镇 NPC 自动或手动入住（紧邻的玩家自建房不受影响）。
+  - 部落旗平时受到保护，无法被镐子、爆炸物、致动器、锤子或方块替换破坏；在工作台合成并背包携带**掠村令（Raider's Mark）**（10 木材 + 10 石块 + 3 火把，亦兼容原版臭虫剑）后，可拆毁部落旗（拆掉即销毁，不掉落物品）并攻击村落居民。
+  - 拆毁部落旗会永久解除该房屋的村落归属权（原版城镇 NPC 随后可入住），并令该村落对破坏者永久敌对（随世界持久化保存且联机同步）：士兵与猎户会主动追击/射击敌对玩家，普通与生产居民会在近距离近战反击。
 - **多语言本地化与多人同步 / Localization & Multiplayer Sync**
   - 内置简体中文（`zh-Hans`）、英文（`en-US`）、法语（`fr-FR`）、德语（`de-DE`）、意大利语（`it-IT`）、俄语（`ru-RU`）、西班牙语（`es-ES`）、巴西葡萄牙语（`pt-BR`）、波兰语（`pl-PL`）本地化，覆盖泰拉瑞亚支持的全部 9 种语言；建筑、产出箱、矿石追踪与居民状态均具备服务器权威同步。
 
@@ -39,16 +41,27 @@ NaturalVillages/
 ├── description_workshop.txt     # Steam 创意工坊简介（BBCode，多语言，含配图）
 ├── icon.png                     # 游戏内图标（80×80）
 ├── icon_workshop.png            # 创意工坊封面（512×512）
-├── Common/Systems/
-│   ├── ForestHouse.cs           # 选址、分阶段建房与宜居检测
-│   ├── ResidentPhysics.cs       # 斜坡、半砖、平台站立与净空物理
-│   ├── ResidentRole.cs          # 居民职业枚举
-│   ├── VillageLivelihood.cs     # 农夫/矿工/养殖户逻辑与玩家矿石追踪
-│   └── VillageSystem.cs         # 村落生命周期、存档读写与 Town NPC 钩子
+├── Common/
+│   ├── Players/
+│   │   └── VillagePlayer.cs     # 掠村令携带检测、提示冷却与联机敌对同步请求
+│   └── Systems/
+│       ├── ForestHouse.cs       # 选址、分阶段建房、部落旗挂设与宜居检测
+│       ├── ResidentPhysics.cs   # 斜坡、半砖、平台站立与净空物理
+│       ├── ResidentRole.cs      # 居民职业枚举
+│       ├── VillageLivelihood.cs # 农夫/矿工/养殖户逻辑与玩家矿石追踪
+│       └── VillageSystem.cs     # 村落生命周期、部落旗保护、永久敌对存档与联机同步
 ├── Content/
-│   ├── NPCs/VillageResident.cs  # 居民 AI、巡逻、寻路、战斗与联机同步
-│   ├── NPCs/VillageResident.png # 居民贴图
-│   └── Projectiles/ResidentArrow.cs
+│   ├── Items/
+│   │   ├── RaiderMark.cs        # 掠村令物品与合成配方
+│   │   └── RaiderMark.png
+│   ├── NPCs/
+│   │   ├── VillageResident.cs   # 居民 AI、巡逻、寻路、敌对反击与联机同步
+│   │   └── VillageResident.png  # 居民贴图
+│   ├── Projectiles/
+│   │   └── ResidentArrow.cs     # 居民箭（支持对怪友善与对敌对玩家精准敌对）
+│   └── Tiles/
+│       ├── VillageBanner.cs     # 部落旗图块与天花板防拆/防爆/防斜坡保护
+│       └── VillageBanner.png    # 森林与洞穴双样式部落旗贴图
 └── Localization/
     ├── de-DE_Mods.NaturalVillages.hjson
     ├── en-US_Mods.NaturalVillages.hjson

@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Marca do saqueador
+		Tooltip:
+			'''
+			Enquanto carregada no inventário, permite derrubar estandartes da aldeia e atacar aldeões
+			Provocar uma aldeia torna seus habitantes permanentemente hostis a você
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Estandarte da aldeia
+
+Messages: {
+	HousingClaimedByBanner: Esta casa é reivindicada por um estandarte da aldeia e reservada aos aldeões.
+	BannerProtected: Este estandarte da aldeia está protegido. Carregue uma Marca do saqueador para derrubá-lo.
+	VillageHostileForest: "{0} provocou a aldeia da floresta! Seus habitantes agora são permanentemente hostis."
+	VillageHostileCave: "{0} provocou a aldeia subterrânea! Seus habitantes agora são permanentemente hostis."
+}
+
 Projectiles.ResidentArrow.DisplayName: Flecha de aldeão
 Containers.OutputChest: Produção da aldeia

@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: Marque de pillard
+		Tooltip:
+			'''
+			Permet de détruire les bannières de village et d'attaquer les villageois tant qu'elle est portée
+			Provoquer un village rend ses habitants définitivement hostiles envers vous
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: Bannière de village
+
+Messages: {
+	HousingClaimedByBanner: Cette maison porte une bannière de village et est réservée aux villageois.
+	BannerProtected: Cette bannière de village est protégée. Portez une Marque de pillard pour la détruire.
+	VillageHostileForest: "{0} a provoqué le village forestier ! Ses habitants sont désormais définitivement hostiles."
+	VillageHostileCave: "{0} a provoqué le village souterrain ! Ses habitants sont désormais définitivement hostiles."
+}
+
 Projectiles.ResidentArrow.DisplayName: Flèche de villageois
 Containers.OutputChest: Production du village

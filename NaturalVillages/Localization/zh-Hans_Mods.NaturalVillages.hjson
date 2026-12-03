@@ -13,5 +13,25 @@ NPCs: {
 	}
 }
 
+Items: {
+	RaiderMark: {
+		DisplayName: 掠村令
+		Tooltip:
+			'''
+			携带在背包中时，允许拆除村落部落旗并攻击村落居民
+			激怒村落后，该村落的居民将对你永久敌对
+			'''
+	}
+}
+
+Tiles.VillageBanner.MapEntry: 部落旗
+
+Messages: {
+	HousingClaimedByBanner: 该房屋已挂上部落旗，仅限村落居民居住。
+	BannerProtected: 这面部落旗受到保护，背包携带「掠村令」才能拆除。
+	VillageHostileForest: "{0} 激怒了森林村落！该村落的居民今后将对其永久敌对。"
+	VillageHostileCave: "{0} 激怒了洞穴村落！该村落的居民今后将对其永久敌对。"
+}
+
 Projectiles.ResidentArrow.DisplayName: 居民箭
 Containers.OutputChest: 村民产出

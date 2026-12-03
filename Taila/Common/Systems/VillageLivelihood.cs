@@ -1,0 +1,882 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.Localization;
+using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
+using Terraria.ObjectData;
+
+namespace Taila.Common.Systems;
+
+internal static class VillageLivelihood
+{
+	private const int CageLimit = 2;
+	private const int MineRadius = 40;
+	private const int MineSearchLimit = 600;
+	private const int WorkerWidth = 18;
+	private const int WorkerHeight = 38;
+	private const string LegacyOutputChestName = "村民产出";
+	private const string OutputChestKey = "Mods.Taila.Containers.OutputChest";
+
+	// Keep the array order stable because the index is persisted under "Herb" in world saves.
+	private static readonly (int PlaceStyle, int Harvest)[] Herbs =
+	[
+		(0, ItemID.Daybloom),
+		(2, ItemID.Blinkroot),
+		(1, ItemID.Moonglow)
+	];
+	private static readonly int[] Steps = [0, 1, -1, 2, -2, 3];
+
+	internal static Vector2? Work(ResidentRole role, Point house, bool underground, Rectangle territory,
+		IReadOnlyList<Rectangle> reservedPlots, TagCompound state) =>
+		TryWork(role, house, underground, territory, reservedPlots, state, out _);
+
+	internal static Vector2? TryWork(ResidentRole role, Point house, bool underground, Rectangle territory,
+		IReadOnlyList<Rectangle> reservedPlots, TagCompound state, out bool completed)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			completed = false;
+			return null;
+		}
+
+		return role switch
+		{
+			ResidentRole.Farmer => TendCrop(house, state, out completed),
+			ResidentRole.Miner when underground => Mine(house, territory, reservedPlots, state, out completed),
+			ResidentRole.Rancher => TendCages(house, underground, territory, reservedPlots, state, out completed),
+			_ => CompleteWithoutTarget(out completed),
+		};
+	}
+
+	private static Vector2? CompleteWithoutTarget(out bool completed)
+	{
+		completed = true;
+		return null;
+	}
+
+	private static Vector2? TendCrop(Point house, TagCompound state, out bool completed)
+	{
+		completed = false;
+		Point pot = new(house.X + ForestHouse.Width - 2, house.Y + ForestHouse.Home.Y - 1);
+		Tile potTile = Main.tile[pot.X, pot.Y];
+		if (!potTile.HasTile && CanPlaceAt(pot.X, pot.Y, allowHouseWall: true) && !PlayerIn(new Rectangle(pot.X, pot.Y, 1, 1)))
+		{
+			WorldGen.PlaceTile(pot.X, pot.Y, TileID.ClayPot, mute: true);
+			if (potTile.HasTile && potTile.TileType == TileID.ClayPot)
+			{
+				state["PotPlaced"] = true;
+				SyncTiles(new Rectangle(pot.X, pot.Y, 1, 1));
+			}
+		}
+
+		if (!state.GetBool("PotPlaced") || !potTile.HasUnactuatedTile || potTile.TileType != TileID.ClayPot)
+		{
+			return null;
+		}
+
+		int cropY = pot.Y - 1;
+		Tile crop = Main.tile[pot.X, cropY];
+		Rectangle cropArea = new(pot.X, cropY, 1, 1);
+		if (PlayerIn(cropArea))
+		{
+			return Feet(pot.X - 2, pot.Y + 1);
+		}
+
+		if (!crop.HasTile && CanPlaceAt(pot.X, cropY, allowHouseWall: true))
+		{
+			int herb = Main.rand.Next(Herbs.Length);
+			int style = Herbs[herb].PlaceStyle;
+			WorldGen.PlaceAlch(pot.X, cropY, style);
+			if (IsOwnCrop(crop, style))
+			{
+				state["Herb"] = herb;
+				SyncTiles(cropArea);
+				completed = true;
+			}
+		}
+		else if (state.ContainsKey("Herb"))
+		{
+			int herb = state.GetInt("Herb");
+			if ((uint)herb >= Herbs.Length || !IsOwnCrop(crop, Herbs[herb].PlaceStyle))
+			{
+				state.Remove("Herb");
+				return null;
+			}
+
+			if (crop.TileType == TileID.ImmatureHerbs)
+			{
+				crop.TileType = TileID.MatureHerbs;
+				WorldGen.SquareTileFrame(pot.X, cropY);
+				SyncTiles(cropArea);
+				completed = true;
+			}
+			else if (TryHarvest(pot.X, cropY, house, state, Herbs[herb].Harvest))
+			{
+				if (!crop.HasTile)
+				{
+					state.Remove("Herb");
+				}
+
+				completed = true;
+			}
+		}
+
+		return Feet(pot.X - 2, pot.Y + 1);
+	}
+
+	private static bool IsOwnCrop(Tile tile, int style) =>
+		tile.HasUnactuatedTile && tile.TileType is TileID.ImmatureHerbs or TileID.MatureHerbs or TileID.BloomingHerbs
+		&& tile.TileFrameX / 18 == style && IsUnmarked(tile);
+
+	private static Vector2? Mine(Point house, Rectangle territory, IReadOnlyList<Rectangle> reservedPlots, TagCompound state,
+		out bool completed)
+	{
+		completed = false;
+		Rectangle reach = Rectangle.Intersect(territory, new Rectangle(house.X - MineRadius, house.Y - MineRadius,
+			MineRadius * 2, MineRadius * 2));
+		var fronts = new Queue<Point>();
+		var footings = new Dictionary<Point, Vector2>();
+		int firstY = Math.Max(10, house.Y + ForestHouse.Height - 2);
+		int lastY = Math.Min(Main.maxTilesY - 10, house.Y + ForestHouse.Height + ForestHouse.FoundationDepth + 1);
+		int floorY = Math.Clamp(house.Y + ForestHouse.Height - 1, firstY, lastY);
+		for (int workX = house.X - 1; workX >= house.X - ForestHouse.WorkAreaWidth; workX--)
+		{
+			for (int y = floorY; y <= lastY; y++)
+			{
+				Point footing = new(workX, y);
+				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom) && footings.TryAdd(footing, bottom))
+				{
+					fronts.Enqueue(footing);
+				}
+			}
+
+			for (int y = floorY - 1; y >= firstY; y--)
+			{
+				Point footing = new(workX, y);
+				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom) && footings.TryAdd(footing, bottom))
+				{
+					fronts.Enqueue(footing);
+				}
+			}
+		}
+
+		while (fronts.TryDequeue(out Point stand))
+		{
+			Vector2 standBottom = footings[stand];
+			for (int side = -1; side <= 1; side += 2)
+			{
+				int nearX = stand.X + side;
+				int farX = stand.X + side * 2;
+				for (int y = stand.Y - 2; y < stand.Y; y++)
+				{
+					int mineX = -1;
+					int oreItem = ItemID.None;
+					if (reach.Contains(nearX, y) && CanMine(nearX, y, reservedPlots, out oreItem))
+					{
+						mineX = nearX;
+					}
+					else if (reach.Contains(farX, y) && !Main.tile[nearX, y].HasTile
+						&& CanMine(farX, y, reservedPlots, out oreItem))
+					{
+						mineX = farX;
+					}
+
+					if (mineX < 0)
+					{
+						continue;
+					}
+
+					if (TryHarvest(mineX, y, house, state, oreItem, out bool chestUnavailable))
+					{
+						completed = true;
+						return standBottom;
+					}
+
+					if (chestUnavailable)
+					{
+						return null;
+					}
+				}
+
+				foreach (int offset in Steps)
+				{
+					Point next = new(stand.X + side, stand.Y + offset);
+					if (footings.Count >= MineSearchLimit || !reach.Contains(next) || footings.ContainsKey(next)
+						|| !TryStand(next.X, next.Y, out Vector2 nextBottom))
+					{
+						continue;
+					}
+
+					if (offset < 0 && !ResidentPhysics.HasClearance(
+						new Vector2(standBottom.X - WorkerWidth / 2f, nextBottom.Y - WorkerHeight), WorkerWidth, WorkerHeight))
+					{
+						continue;
+					}
+
+					if (offset > 0 && !ResidentPhysics.HasClearance(
+						new Vector2(nextBottom.X - WorkerWidth / 2f, standBottom.Y - WorkerHeight), WorkerWidth, WorkerHeight))
+					{
+						continue;
+					}
+
+					if (Collision.CanHitLine(BodyTop(standBottom), WorkerWidth, WorkerHeight,
+						BodyTop(nextBottom), WorkerWidth, WorkerHeight))
+					{
+						footings.Add(next, nextBottom);
+						fronts.Enqueue(next);
+					}
+				}
+			}
+		}
+
+		return null;
+	}
+
+	private static bool CanMine(int x, int y, IReadOnlyList<Rectangle> reservedPlots, out int item)
+	{
+		Tile ore = Main.tile[x, y];
+		item = OreItem(ore.TileType);
+		if (!ore.HasUnactuatedTile || item == ItemID.None || !IsUnmarked(ore)
+			|| VillageOreHistory.PlayerOre.Contains(new Point(x, y))
+			|| PlayerIn(new Rectangle(x, y, 1, 1)))
+		{
+			return false;
+		}
+
+		Rectangle surroundings = new(x - 2, y - 2, 5, 5);
+		if (IntersectsPlot(surroundings, reservedPlots) || !WorldGen.InWorld(x, y, 5))
+		{
+			return false;
+		}
+
+		for (int tx = surroundings.Left; tx < surroundings.Right; tx++)
+		{
+			for (int ty = surroundings.Top; ty < surroundings.Bottom; ty++)
+			{
+				Tile tile = Main.tile[tx, ty];
+				if (!IsUnmarked(tile) || !IsNaturalWall(tile.WallType) || (tile.HasTile && !IsNaturalGround(tile.TileType)
+					&& OreItem(tile.TileType) == ItemID.None))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static Vector2? TendCages(Point house, bool underground, Rectangle territory,
+		IReadOnlyList<Rectangle> reservedPlots, TagCompound state, out bool completed)
+	{
+		IList<TagCompound> savedCages = state.GetList<TagCompound>("Cages");
+		var activeCages = new List<TagCompound>(CageLimit);
+		Vector2? leftCare = null;
+		Vector2? rightCare = null;
+		foreach (TagCompound record in savedCages)
+		{
+			int x = record.GetInt("X");
+			int y = record.GetInt("Y");
+			int cageType = record.GetInt("Type");
+			if (WorldGen.InWorld(x, y, 5) && TryGetFootprint(x, y, cageType, out Rectangle footprint)
+				&& HasTiles(footprint, cageType))
+			{
+				activeCages.Add(record);
+				Vector2 carePoint = Feet(x + footprint.Width / 2, footprint.Bottom);
+				if (x < house.X)
+				{
+					leftCare = carePoint;
+				}
+				else
+				{
+					rightCare = carePoint;
+				}
+			}
+		}
+
+		Vector2? existingCare = (!HasRightSideExit(house) ? leftCare : null) ?? rightCare ?? leftCare;
+
+		if (activeCages.Count != savedCages.Count)
+		{
+			if (activeCages.Count == 0)
+			{
+				state.Remove("Cages");
+			}
+			else
+			{
+				state["Cages"] = activeCages;
+			}
+		}
+
+		if (activeCages.Count >= CageLimit)
+		{
+			completed = true;
+			return existingCare;
+		}
+
+		completed = false;
+		int starterAnimals = state.GetInt("StarterAnimals");
+		NPC? capture = null;
+		int type;
+		if (starterAnimals < CageLimit)
+		{
+			type = underground ? TileID.SnailCage : starterAnimals == 0 ? TileID.BunnyCage : TileID.SquirrelCage;
+		}
+		else
+		{
+			capture = FindCritter(territory, underground);
+			if (capture is null)
+			{
+				return existingCare;
+			}
+
+			type = CageTile(capture.type, underground);
+		}
+
+		if (!TryPlaceCage(house, territory, reservedPlots, type, out Rectangle pen))
+		{
+			return existingCare;
+		}
+
+		if (capture is not null)
+		{
+			capture.active = false;
+			if (Main.netMode == NetmodeID.Server)
+			{
+				NetMessage.SendData(MessageID.SyncNPC, number: capture.whoAmI);
+			}
+		}
+		else
+		{
+			state["StarterAnimals"] = starterAnimals + 1;
+		}
+
+		// Keep records only for cages that still exist. A destroyed cage does not return its starter animal.
+		activeCages.Add(new TagCompound { ["X"] = pen.X, ["Y"] = pen.Y, ["Type"] = type });
+		state["Cages"] = activeCages;
+		completed = true;
+		return Feet(pen.X + pen.Width / 2, pen.Bottom);
+	}
+
+	private static NPC? FindCritter(Rectangle territory, bool underground)
+	{
+		foreach (NPC npc in Main.ActiveNPCs)
+		{
+			if (!npc.SpawnedFromStatue && CageTile(npc.type, underground) >= 0
+				&& territory.Contains((int)npc.Center.X / 16, (int)npc.Center.Y / 16))
+			{
+				return npc;
+			}
+		}
+
+		return null;
+	}
+
+	private static int CageTile(int npcType, bool underground) => (npcType, underground) switch
+	{
+		(NPCID.Bunny, false) => TileID.BunnyCage,
+		(NPCID.Squirrel, false) => TileID.SquirrelCage,
+		(NPCID.Snail, true) => TileID.SnailCage,
+		_ => -1,
+	};
+
+	private static bool TryPlaceCage(Point house, Rectangle territory, IReadOnlyList<Rectangle> reservedPlots,
+		int type, out Rectangle pen)
+	{
+		TileObjectData? data = TileObjectData.GetTileData(type, 0);
+		if (data is not null)
+		{
+			int floor = house.Y + ForestHouse.Home.Y;
+			for (int side = -1; side <= 1; side += 2)
+			{
+				if (side > 0 && !HasRightSideExit(house))
+				{
+					continue;
+				}
+
+				for (int distance = 2; distance <= 26; distance++)
+				{
+					int x = side < 0 ? house.X - ForestHouse.WorkAreaWidth - data.Width - distance
+						: house.X + ForestHouse.Width + distance;
+					for (int y = floor - 5; y <= floor + 10; y++)
+					{
+						pen = new Rectangle(x, y - data.Height, data.Width, data.Height);
+						if (!WorldGen.InWorld(pen.Left, pen.Top, 8) || !WorldGen.InWorld(pen.Right, pen.Bottom, 8)
+							|| !territory.Contains(pen) || IntersectsPlot(pen, reservedPlots)
+							|| IsBlockedByOtherHouse(house, pen, side, reservedPlots)
+							|| !HasClearSpace(pen, allowHouseWall: false, allowWildGrowth: true)
+							|| !HasSolidFloor(pen, naturalOnly: true))
+						{
+							continue;
+						}
+
+						int originX = x + data.Origin.X;
+						int originY = pen.Y + data.Origin.Y;
+						if (!TileObject.CanPlace(originX, originY, type, 0, 0, out _, onlyCheck: true))
+						{
+							continue;
+						}
+
+						bool trimmedGrowth = false;
+						for (int tx = pen.Left; tx < pen.Right; tx++)
+						{
+							Tile plant = Main.tile[tx, pen.Bottom - 1];
+							if (ForestHouse.IsWildGrowth(tx, pen.Bottom - 1, plant))
+							{
+								WorldGen.KillTile(tx, pen.Bottom - 1, noItem: true);
+								trimmedGrowth = true;
+							}
+						}
+
+						if (WorldGen.PlaceObject(originX, originY, type, mute: true)
+							&& HasTiles(pen, type))
+						{
+							SyncTiles(pen);
+							return true;
+						}
+
+						if (trimmedGrowth)
+						{
+							SyncTiles(pen);
+						}
+					}
+				}
+			}
+		}
+
+		pen = Rectangle.Empty;
+		return false;
+	}
+
+	private static bool HasRightSideExit(Point house)
+	{
+		int firstY = Math.Max(10, house.Y + ForestHouse.Height - 3);
+		int lastY = Math.Min(Main.maxTilesY - 10, house.Y + ForestHouse.Height + ForestHouse.FoundationDepth + 2);
+		for (int x = house.X + ForestHouse.Width; x <= house.X + ForestHouse.Width + 2; x++)
+		{
+			for (int y = firstY; y <= lastY; y++)
+			{
+				if (ResidentPhysics.TryStandOn(x, y, WorkerWidth, WorkerHeight, allowPlatforms: true, out _))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private static bool IsBlockedByOtherHouse(Point house, Rectangle pen, int side, IReadOnlyList<Rectangle> reservedPlots)
+	{
+		Rectangle ownPlot = ForestHouse.PlotBounds(house);
+		int left = side < 0 ? pen.Right : house.X + ForestHouse.Width;
+		int right = side < 0 ? ownPlot.Left : pen.Left;
+		if (right <= left)
+		{
+			return false;
+		}
+
+		int top = Math.Min(pen.Top, house.Y);
+		int bottom = Math.Max(pen.Bottom, house.Y + ForestHouse.Height);
+		Rectangle corridor = new(left, top, right - left, bottom - top);
+		foreach (Rectangle plot in reservedPlots)
+		{
+			if (plot != ownPlot && plot.Intersects(corridor))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool TryGetFootprint(int x, int y, int type, out Rectangle footprint)
+	{
+		if (type is not (TileID.BunnyCage or TileID.SquirrelCage or TileID.SnailCage))
+		{
+			footprint = Rectangle.Empty;
+			return false;
+		}
+
+		TileObjectData? data = TileObjectData.GetTileData(type, 0);
+		footprint = data is null ? Rectangle.Empty : new Rectangle(x, y, data.Width, data.Height);
+		return data is not null;
+	}
+
+	private static bool HasTiles(Rectangle area, int type)
+	{
+		for (int x = area.Left; x < area.Right; x++)
+		{
+			for (int y = area.Top; y < area.Bottom; y++)
+			{
+				Tile tile = Main.tile[x, y];
+				if (!tile.HasUnactuatedTile || tile.TileType != type)
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static bool TryHarvest(int x, int y, Point house, TagCompound state, int itemType) =>
+		TryHarvest(x, y, house, state, itemType, out _);
+
+	private static bool TryHarvest(int x, int y, Point house, TagCompound state, int itemType, out bool chestUnavailable)
+	{
+		int index = GetOutputChest(house, state);
+		if (index < 0 || Chest.UsingChest(index) >= 0)
+		{
+			chestUnavailable = true;
+			return false;
+		}
+
+		chestUnavailable = false;
+
+		Item? target = null;
+		Item? empty = null;
+		foreach (Item item in Main.chest[index].item)
+		{
+			if (!item.IsAir && item.type == itemType && item.stack < item.maxStack)
+			{
+				target = item;
+				break;
+			}
+
+			if (item.IsAir && empty is null)
+			{
+				empty = item;
+			}
+		}
+
+		target ??= empty;
+		if (target is null)
+		{
+			return false;
+		}
+
+		WorldGen.KillTile(x, y, noItem: true);
+		if (Main.tile[x, y].HasTile)
+		{
+			return false;
+		}
+
+		if (target.IsAir)
+		{
+			target.SetDefaults(itemType);
+			target.stack = 1;
+		}
+		else
+		{
+			target.stack++;
+		}
+
+		SyncTiles(new Rectangle(x, y, 1, 1));
+		return true;
+	}
+
+	private static int GetOutputChest(Point house, TagCompound state)
+	{
+		int preferredX = house.X + 2;
+		int legacyX = house.X + 1;
+		int floor = house.Y + ForestHouse.Home.Y;
+		string localizedName = Language.GetTextValue(OutputChestKey);
+
+		if (state.GetBool("ChestPlaced"))
+		{
+			string savedName = state.GetString("ChestName");
+			int savedX = state.ContainsKey("ChestX") ? state.GetInt("ChestX") : -1;
+			ReadOnlySpan<int> candidates = savedX >= 0 ? [savedX, preferredX, legacyX] : [preferredX, legacyX];
+			foreach (int candidateX in candidates)
+			{
+				Rectangle existingBounds = new(candidateX, floor - 2, 2, 2);
+				int existing = Chest.FindChest(existingBounds.X, existingBounds.Y);
+				if (existing >= 0 && HasTiles(existingBounds, TileID.Containers)
+					&& IsOwnChestName(Main.chest[existing].name, savedName, localizedName))
+				{
+					return existing;
+				}
+			}
+		}
+
+		ReadOnlySpan<int> placementCandidates = [preferredX, house.X + 3, legacyX];
+		foreach (int candidateX in placementCandidates)
+		{
+			Rectangle bounds = new(candidateX, floor - 2, 2, 2);
+			if (Chest.FindChest(bounds.X, bounds.Y) >= 0
+				|| !HasClearSpace(bounds, allowHouseWall: true) || !HasSolidFloor(bounds, naturalOnly: false))
+			{
+				continue;
+			}
+
+			int index = WorldGen.PlaceChest(candidateX, floor - 1);
+			if (index >= 0)
+			{
+				Main.chest[index].name = localizedName;
+				state["ChestPlaced"] = true;
+				state["ChestX"] = candidateX;
+				state["ChestName"] = localizedName;
+				if (Main.netMode == NetmodeID.Server)
+				{
+					NetMessage.SendData(MessageID.ChestUpdates, number: 0, number2: candidateX, number3: floor - 1, number5: index);
+					NetMessage.SendData(MessageID.ChestName, number: index, number2: bounds.X, number3: bounds.Y);
+				}
+				SyncTiles(bounds);
+				return index;
+			}
+		}
+
+		return -1;
+	}
+
+	private static bool IsOwnChestName(string actualName, string savedName, string localizedName)
+	{
+		if (string.IsNullOrEmpty(actualName))
+		{
+			return false;
+		}
+
+		return actualName == localizedName || actualName == LegacyOutputChestName
+			|| (!string.IsNullOrEmpty(savedName) && actualName == savedName);
+	}
+
+	private static bool TryStand(int x, int y, out Vector2 bottom) =>
+		ResidentPhysics.TryStandOn(x, y, WorkerWidth, WorkerHeight, allowPlatforms: true, out bottom);
+
+	private static Vector2 Feet(int x, int y) => new(x * 16 + 8, y * 16);
+
+	private static Vector2 BodyTop(Vector2 bottom) => bottom - new Vector2(WorkerWidth / 2f, WorkerHeight);
+
+	private static bool HasClearSpace(Rectangle area, bool allowHouseWall, bool allowWildGrowth = false)
+	{
+		if (PlayerIn(area))
+		{
+			return false;
+		}
+
+		for (int x = area.Left; x < area.Right; x++)
+		{
+			for (int y = area.Top; y < area.Bottom; y++)
+			{
+				if (!CanPlaceAt(x, y, allowHouseWall, allowWildGrowth && y == area.Bottom - 1))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static bool HasSolidFloor(Rectangle area, bool naturalOnly)
+	{
+		for (int x = area.Left; x < area.Right; x++)
+		{
+			Tile tile = Main.tile[x, area.Bottom];
+			if (!WorldGen.SolidTile(x, area.Bottom) || !IsUnmarked(tile)
+				|| (naturalOnly && !IsNaturalGround(tile.TileType)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static bool CanPlaceAt(int x, int y, bool allowHouseWall, bool allowWildGrowth = false)
+	{
+		Tile tile = Main.tile[x, y];
+		bool open = !tile.HasTile || (allowWildGrowth && ForestHouse.IsWildGrowth(x, y, tile));
+		return open && IsUnmarked(tile) && (IsNaturalWall(tile.WallType) || allowHouseWall && tile.WallType == WallID.Wood);
+	}
+
+	private static bool IsUnmarked(Tile tile) =>
+		tile.LiquidAmount == 0 && !tile.HasActuator && !tile.RedWire && !tile.BlueWire && !tile.GreenWire && !tile.YellowWire
+		&& tile.TileColor == PaintID.None && tile.WallColor == PaintID.None && !tile.IsTileInvisible && !tile.IsTileFullbright;
+
+	private static bool IsNaturalWall(ushort wall) => wall is WallID.None or WallID.DirtUnsafe or WallID.DirtUnsafe1
+		or WallID.DirtUnsafe2 or WallID.DirtUnsafe3 or WallID.DirtUnsafe4 or WallID.CaveUnsafe
+		or WallID.Cave2Unsafe or WallID.Cave3Unsafe or WallID.Cave4Unsafe or WallID.Cave5Unsafe or WallID.Cave6Unsafe
+		or WallID.Cave7Unsafe or WallID.Cave8Unsafe or WallID.RocksUnsafe1 or WallID.RocksUnsafe2 or WallID.RocksUnsafe3
+		or WallID.RocksUnsafe4 or WallID.GrassUnsafe;
+
+	private static bool IsNaturalGround(ushort type) =>
+		type is TileID.Grass or TileID.Dirt or TileID.Stone or TileID.ClayBlock or TileID.Mud;
+
+	private static bool IntersectsPlot(Rectangle area, IReadOnlyList<Rectangle> reservedPlots)
+	{
+		foreach (Rectangle plot in reservedPlots)
+		{
+			if (plot.Intersects(area))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static bool PlayerIn(Rectangle area)
+	{
+		Rectangle pixels = new(area.X * 16, area.Y * 16, area.Width * 16, area.Height * 16);
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (!player.dead && player.Hitbox.Intersects(pixels))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void SyncTiles(Rectangle area)
+	{
+		if (Main.netMode == NetmodeID.Server)
+		{
+			NetMessage.SendTileSquare(-1, area.X, area.Y, area.Width, area.Height);
+		}
+	}
+
+	internal static int OreItem(ushort type) => type switch
+	{
+		TileID.Copper => ItemID.CopperOre,
+		TileID.Tin => ItemID.TinOre,
+		TileID.Iron => ItemID.IronOre,
+		TileID.Lead => ItemID.LeadOre,
+		TileID.Silver => ItemID.SilverOre,
+		TileID.Tungsten => ItemID.TungstenOre,
+		TileID.Gold => ItemID.GoldOre,
+		TileID.Platinum => ItemID.PlatinumOre,
+		_ => ItemID.None,
+	};
+}
+
+public sealed class VillageOreHistory : ModSystem
+{
+	internal static readonly HashSet<Point> PlayerOre = new();
+
+	public override void Load()
+	{
+		// PlaceInWorld runs only for the local client, so observe the authoritative tile mutations.
+		On_WorldGen.PlaceTile += TrackPlacedOre;
+		On_WorldGen.ReplaceTile += TrackReplacedOre;
+		On_WorldGen.KillTile += TrackKilledOre;
+	}
+
+	public override void Unload()
+	{
+		On_WorldGen.PlaceTile -= TrackPlacedOre;
+		On_WorldGen.ReplaceTile -= TrackReplacedOre;
+		On_WorldGen.KillTile -= TrackKilledOre;
+	}
+
+	public override void OnWorldLoad() => PlayerOre.Clear();
+
+	public override void OnWorldUnload() => PlayerOre.Clear();
+
+	public override void SaveWorldData(TagCompound tag)
+	{
+		PlayerOre.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !HasOre(point.X, point.Y));
+		if (PlayerOre.Count == 0)
+		{
+			return;
+		}
+
+		var tiles = new int[PlayerOre.Count];
+		int index = 0;
+		foreach (Point point in PlayerOre)
+		{
+			tiles[index++] = point.Y * Main.maxTilesX + point.X;
+		}
+		tag["PlayerOre"] = tiles;
+	}
+
+	public override void LoadWorldData(TagCompound tag)
+	{
+		PlayerOre.Clear();
+		if (Main.maxTilesX <= 0)
+		{
+			return;
+		}
+
+		foreach (int coordinate in tag.GetIntArray("PlayerOre"))
+		{
+			if (coordinate < 0)
+			{
+				continue;
+			}
+
+			Point tile = new(coordinate % Main.maxTilesX, coordinate / Main.maxTilesX);
+			if (WorldGen.InWorld(tile.X, tile.Y) && HasOre(tile.X, tile.Y))
+			{
+				PlayerOre.Add(tile);
+			}
+		}
+	}
+
+	private static bool TrackPlacedOre(On_WorldGen.orig_PlaceTile original, int x, int y, int type, bool mute, bool forced,
+		int player, int style)
+	{
+		bool track = ShouldTrack(x, y, type);
+		bool placed = original(x, y, type, mute, forced, player, style);
+		if (track)
+		{
+			MarkOre(x, y, type);
+		}
+		return placed;
+	}
+
+	private static bool TrackReplacedOre(On_WorldGen.orig_ReplaceTile original, int x, int y, ushort type, int style)
+	{
+		bool track = ShouldTrack(x, y, type);
+		bool replaced = original(x, y, type, style);
+		if (track)
+		{
+			MarkOre(x, y, type);
+		}
+		else if (replaced && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen
+			&& PlayerOre.Count != 0 && WorldGen.InWorld(x, y) && !HasOre(x, y))
+		{
+			PlayerOre.Remove(new Point(x, y));
+		}
+		return replaced;
+	}
+
+	private static void TrackKilledOre(On_WorldGen.orig_KillTile original, int i, int j, bool fail, bool effectOnly, bool noItem)
+	{
+		original(i, j, fail, effectOnly, noItem);
+		if (Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && PlayerOre.Count != 0
+			&& WorldGen.InWorld(i, j) && !HasOre(i, j))
+		{
+			PlayerOre.Remove(new Point(i, j));
+		}
+	}
+
+	private static bool HasOre(int x, int y)
+	{
+		Tile tile = Main.tile[x, y];
+		return tile.HasTile && VillageLivelihood.OreItem(tile.TileType) != ItemID.None;
+	}
+
+	private static bool ShouldTrack(int x, int y, int type)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient || WorldGen.gen || VillageLivelihood.OreItem((ushort)type) == ItemID.None
+			|| !WorldGen.InWorld(x, y))
+		{
+			return false;
+		}
+
+		Tile tile = Main.tile[x, y];
+		return !tile.HasTile || tile.TileType != type;
+	}
+
+	private static void MarkOre(int x, int y, int type)
+	{
+		Tile tile = Main.tile[x, y];
+		if (tile.HasTile && tile.TileType == type)
+		{
+			PlayerOre.Add(new Point(x, y));
+		}
+	}
+}

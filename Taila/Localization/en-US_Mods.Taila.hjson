@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Village Resident
+
+		Roles: {
+			Farmer: Farmer
+			Miner: Miner
+			Rancher: Rancher
+			MeleeSoldier: Melee Guard
+			RangedSoldier: Archer
+			Hunter: Hunter
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Resident Arrow
+Containers.OutputChest: Villager Output

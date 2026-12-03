@@ -1,0 +1,6 @@
+displayName = 自然村落
+author = Taila
+version = 0.2.1
+homepage = https://github.com/mujinsong/Terraria-NaturalVillages
+includeSource = true
+buildIgnore = bin/*, obj/*

@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: 普通居民
+
+		Roles: {
+			Farmer: 农夫
+			Miner: 矿工
+			Rancher: 养殖户
+			MeleeSoldier: 近战士兵
+			RangedSoldier: 远程士兵
+			Hunter: 猎户
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: 居民箭
+Containers.OutputChest: 村民产出

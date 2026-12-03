@@ -1,0 +1,8 @@
+/.toolchain/
+/bin/
+/obj/
+/Taila/bin/
+/Taila/obj/
+.vs/
+*.user
+*.tmod

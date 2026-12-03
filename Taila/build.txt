@@ -1,4 +1,4 @@
-displayName = 自然村落
+displayName = Natural Villages
 author = Taila
 version = 0.2.1
 homepage = https://github.com/mujinsong/Terraria-NaturalVillages

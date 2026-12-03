@@ -1,1 +1,28 @@
+Languages: English | 简体中文 | Français | Deutsch | Italiano | Русский | Español | Português (Brasil) | Polski
+
+=== English ===
+Surface and underground villages grow one household at a time. Once their homes are built, villagers take on jobs based on the village population: farming, mining, raising small animals, guarding the village, or hunting beyond its borders. Villages, jobs, and production progress are saved with the world.
+
+=== 简体中文 ===
 地表和地下的村落会逐户扩建。居民盖完房后按人数转职，经营农田、采矿、圈养小动物，或负责防守与狩猎。村落、职业和生产进度随世界保存。
+
+=== Français ===
+Des villages en surface et souterrains s'agrandissent foyer par foyer. Une fois leur maison construite, les villageois adoptent un métier selon la population du village : cultiver, miner, élever de petits animaux, défendre le village ou chasser au-delà de ses limites. Les villages, les métiers et la production sont sauvegardés avec le monde.
+
+=== Deutsch ===
+Dörfer an der Oberfläche und im Untergrund wachsen Haushalt für Haushalt. Sobald ihre Häuser stehen, übernehmen die Dorfbewohner je nach Einwohnerzahl einen Beruf: Ackerbau, Bergbau, Kleintierhaltung, Verteidigung des Dorfes oder die Jagd jenseits seiner Grenzen. Dörfer, Berufe und Produktionsfortschritt werden mit der Welt gespeichert.
+
+=== Italiano ===
+I villaggi in superficie e sotterranei crescono una famiglia alla volta. Una volta costruite le case, gli abitanti scelgono un mestiere in base alla popolazione del villaggio: coltivare, estrarre minerali, allevare piccoli animali, difendere il villaggio o cacciare oltre i suoi confini. Villaggi, mestieri e produzione vengono salvati insieme al mondo.
+
+=== Русский ===
+Наземные и подземные деревни разрастаются дом за домом. Построив жильё, жители выбирают профессию в зависимости от численности деревни: земледелие, добыча руды, разведение мелких животных, охрана деревни или охота за её пределами. Деревни, профессии и прогресс производства сохраняются вместе с миром.
+
+=== Español ===
+Las aldeas de la superficie y del subsuelo crecen hogar a hogar. Una vez construidas sus casas, los aldeanos adoptan un oficio según la población de la aldea: cultivar, minar, criar pequeños animales, defender la aldea o cazar más allá de sus límites. Las aldeas, los oficios y el progreso de producción se guardan con el mundo.
+
+=== Português (Brasil) ===
+Aldeias na superfície e no subterrâneo crescem uma casa de cada vez. Depois de construírem suas casas, os aldeões assumem profissões de acordo com a população da aldeia: cultivar, minerar, criar pequenos animais, defender a aldeia ou caçar além de suas fronteiras. Aldeias, profissões e o progresso da produção são salvos com o mundo.
+
+=== Polski ===
+Wioski na powierzchni i pod ziemią rozrastają się dom po domu. Po zbudowaniu domów mieszkańcy obejmują zawody zależnie od liczby ludności wioski: uprawiają ziemię, wydobywają rudy, hodują małe zwierzęta, bronią wioski lub polują poza jej granicami. Wioski, zawody i postęp produkcji zapisują się wraz ze światem.

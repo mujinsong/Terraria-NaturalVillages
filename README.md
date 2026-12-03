@@ -1,4 +1,6 @@
-# 自然村落 / Terraria: Natural Villages (`Taila`)
+# Natural Villages（自然村落）
+
+> 内部 Mod 名为 `Taila`（保持不变以兼容已有存档）。
 
 一款面向 Terraria（tModLoader 1.4.4）的开源模组：在地表森林与地下洞穴中自然定居并逐户扩建的村落。居民在房屋落成后按人口比例分化为不同职业，自主进行农耕、采矿、圈养小动物、防卫与野外狩猎，村落与生产进度随世界持久化保存。
 
@@ -31,7 +33,7 @@ Taila/
 ├── Taila.csproj                 # tModLoader Mod 项目文件
 ├── Taila.cs                     # Mod 入口类
 ├── build.txt                    # Mod 元数据（名称、版本、源码打包与主页）
-├── description.txt              # Steam 创意工坊 / 模组浏览器简介
+├── description.txt              # Steam 创意工坊 / 模组浏览器简介（多语言）
 ├── Common/Systems/
 │   ├── ForestHouse.cs           # 选址、分阶段建房与宜居检测
 │   ├── ResidentPhysics.cs       # 斜坡、半砖、平台站立与净空物理

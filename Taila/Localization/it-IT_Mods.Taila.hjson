@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Abitante del villaggio
+
+		Roles: {
+			Farmer: Contadino
+			Miner: Minatore
+			Rancher: Allevatore
+			MeleeSoldier: Guardia da mischia
+			RangedSoldier: Arciere
+			Hunter: Cacciatore
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Freccia dell'abitante
+Containers.OutputChest: Prodotti del villaggio

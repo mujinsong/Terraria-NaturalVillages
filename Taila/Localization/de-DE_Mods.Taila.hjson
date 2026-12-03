@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Dorfbewohner
+
+		Roles: {
+			Farmer: Bauer
+			Miner: Bergmann
+			Rancher: Viehzüchter
+			MeleeSoldier: Nahkampfwache
+			RangedSoldier: Bogenschütze
+			Hunter: Jäger
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Dorfbewohnerpfeil
+Containers.OutputChest: Dorfertrag

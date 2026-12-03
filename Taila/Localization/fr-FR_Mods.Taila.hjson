@@ -1,0 +1,17 @@
+NPCs: {
+	VillageResident: {
+		DisplayName: Villageois
+
+		Roles: {
+			Farmer: Fermier
+			Miner: Mineur
+			Rancher: Éleveur
+			MeleeSoldier: Garde de mêlée
+			RangedSoldier: Archer
+			Hunter: Chasseur
+		}
+	}
+}
+
+Projectiles.ResidentArrow.DisplayName: Flèche de villageois
+Containers.OutputChest: Production du village

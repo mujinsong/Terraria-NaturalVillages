@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 using NaturalVillages.Common.Systems;
 using Terraria;
@@ -11,8 +12,10 @@ namespace NaturalVillages.Content.Tiles;
 
 public sealed class VillageBanner : ModTile
 {
-	public const int ForestStyle = 0;
-	public const int CaveStyle = 1;
+	public const int ForestStyle = (int)VillageBiome.Forest;
+	public const int CaveStyle = (int)VillageBiome.Cave;
+
+	public static int StyleForBiome(VillageBiome biome) => Math.Clamp((int)biome, 0, VillageBiomeCatalog.Count - 1);
 
 	public override void SetStaticDefaults()
 	{

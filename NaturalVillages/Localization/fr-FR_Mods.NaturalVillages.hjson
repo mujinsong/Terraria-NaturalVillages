@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Villageois
+		Wild: Villageois errant
 
 		Roles: {
 			Farmer: Fermier
@@ -22,15 +23,67 @@ Items: {
 			Provoquer un village rend ses habitants définitivement hostiles envers vous
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Cor de vengeance
+		Tooltip:
+			'''
+			Consommable
+			Planifie le Jour de vengeance au prochain lever du jour pour les villages hostiles
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Déclaration de guerre
+		Tooltip:
+			'''
+			Utilisez près d'un villageois pour inscrire son village, puis livrez-la à un autre village pour déclencher la guerre
+			Consommé à la livraison
+			'''
+		RecordedTooltip: Village inscrit : {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Bannière de village
+
+Biomes: {
+	Forest: Village forestier
+	Cave: Village souterrain
+	Desert: Village du désert
+	Oasis: Village d'oasis
+	Snow: Village enneigé
+	Jungle: Village de la jungle
+	Ocean: Village océanique
+	Corruption: Village corrompu
+	Crimson: Village carmin
+	Hallow: Village sacré
+	Graveyard: Village du cimetière
+	UndergroundJungle: Village de la jungle souterraine
+	UndergroundSnow: Village des glaces souterraines
+	UndergroundCorruption: Village de la corruption souterraine
+	UndergroundCrimson: Village du carmin souterrain
+	UndergroundHallow: Village du sacré souterrain
+	GlowingMushroom: Village aux champignons luisants
+	Granite: Village de granite
+	Marble: Village de marbre
+	Underworld: Village des enfers
+}
 
 Messages: {
 	HousingClaimedByBanner: Cette maison porte une bannière de village et est réservée aux villageois.
 	BannerProtected: Cette bannière de village est protégée. Portez une Marque de pillard pour la détruire.
 	VillageHostileForest: "{0} a provoqué le village forestier ! Ses habitants sont désormais définitivement hostiles."
 	VillageHostileCave: "{0} a provoqué le village souterrain ! Ses habitants sont désormais définitivement hostiles."
+	VillageHostileGeneric: "{0} a provoqué {1} ! Ses habitants sont désormais définitivement hostiles."
+	VillagesAtWar: "{0} et {1} se sont déclaré une guerre permanente !"
+	VillageBecameTown: "{0} est devenu une ville fortifiée !"
+	VillageRuined: "{0} est tombé en ruines."
+	RevengeDayScheduled: Le Cor de vengeance retentit ! Le Jour de vengeance se lèvera demain.
+	RevengeDayDawn: L'aube du Jour de vengeance se lève ! Les villages hostiles marchent au combat !
+	RevengeDayEnded: Les bannières s'abaissent alors que le Jour de vengeance prend fin.
+	WarDeclarationNoResident: Approchez-vous d'un villageois pour inscrire ou livrer la Déclaration de guerre.
+	WarDeclarationRecorded: Déclaration de guerre inscrite pour {0}. Livrez-la à un habitant d'un autre village.
+	WarDeclarationSameVillage: Ce villageois appartient déjà au village inscrit. Livrez le parchemin à un autre village.
 }
 
 Projectiles.ResidentArrow.DisplayName: Flèche de villageois

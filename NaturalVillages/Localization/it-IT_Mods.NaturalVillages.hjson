@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Abitante del villaggio
+		Wild: Abitante errante
 
 		Roles: {
 			Farmer: Contadino
@@ -22,15 +23,67 @@ Items: {
 			Provocare un villaggio rende i suoi abitanti permanentemente ostili verso di te
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Corno della vendetta
+		Tooltip:
+			'''
+			Consumabile
+			Programma il Giorno della vendetta all'alba successiva per i villaggi ostili
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Dichiarazione di guerra
+		Tooltip:
+			'''
+			Usala vicino a un abitante per registrare il suo villaggio, poi consegnala a un altro villaggio
+			Consumata alla consegna
+			'''
+		RecordedTooltip: Villaggio registrato: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Stendardo del villaggio
+
+Biomes: {
+	Forest: Villaggio della foresta
+	Cave: Villaggio sotterraneo
+	Desert: Villaggio del deserto
+	Oasis: Villaggio dell'oasi
+	Snow: Villaggio delle nevi
+	Jungle: Villaggio della giungla
+	Ocean: Villaggio oceanico
+	Corruption: Villaggio corrotto
+	Crimson: Villaggio cremisi
+	Hallow: Villaggio consacrato
+	Graveyard: Villaggio del cimitero
+	UndergroundJungle: Villaggio della giungla sotterranea
+	UndergroundSnow: Villaggio dei ghiacci sotterranei
+	UndergroundCorruption: Villaggio della corruzione sotterranea
+	UndergroundCrimson: Villaggio del cremisi sotterraneo
+	UndergroundHallow: Villaggio consacrato sotterraneo
+	GlowingMushroom: Villaggio dei funghi luminosi
+	Granite: Villaggio di granito
+	Marble: Villaggio di marmo
+	Underworld: Villaggio degli inferi
+}
 
 Messages: {
 	HousingClaimedByBanner: Questa casa espone uno stendardo del villaggio ed è riservata agli abitanti.
 	BannerProtected: Questo stendardo del villaggio è protetto. Porta con te un Marchio del predone per abbatterlo.
 	VillageHostileForest: "{0} ha provocato il villaggio della foresta! I suoi abitanti sono ora permanentemente ostili."
 	VillageHostileCave: "{0} ha provocato il villaggio sotterraneo! I suoi abitanti sono ora permanentemente ostili."
+	VillageHostileGeneric: "{0} ha provocato {1}! I suoi abitanti sono ora permanentemente ostili."
+	VillagesAtWar: "{0} e {1} si sono dichiarati guerra permanente!"
+	VillageBecameTown: "{0} è diventato una città fortificata!"
+	VillageRuined: "{0} è caduto in rovina."
+	RevengeDayScheduled: Il Corno della vendetta risuona! Il Giorno della vendetta sorgerà domani.
+	RevengeDayDawn: Sorge l'alba del Giorno della vendetta! I villaggi ostili marciano in battaglia!
+	RevengeDayEnded: Gli stendardi si abbassano mentre il Giorno della vendetta giunge al termine.
+	WarDeclarationNoResident: Avvicinati a un abitante del villaggio per registrare o consegnare la Dichiarazione di guerra.
+	WarDeclarationRecorded: Dichiarazione di guerra registrata per {0}. Consegnala a un altro villaggio.
+	WarDeclarationSameVillage: Questo abitante appartiene già al villaggio registrato. Consegnala a un altro villaggio.
 }
 
 Projectiles.ResidentArrow.DisplayName: Freccia dell'abitante

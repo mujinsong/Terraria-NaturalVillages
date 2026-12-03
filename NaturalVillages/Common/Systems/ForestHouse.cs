@@ -18,12 +18,21 @@ internal enum HouseStage
 	Complete
 }
 
+internal readonly record struct HouseBlueprint(VillageBiome Primary, VillageBiome Accent)
+{
+	internal static HouseBlueprint For(VillageBiome primary, VillageBiome? accent = null) =>
+		new(primary, accent ?? primary);
+
+	internal bool IsMixed => Primary != Accent;
+}
+
 internal static class ForestHouse
 {
 	internal const int Width = 13;
 	internal const int Height = 8;
 	internal const int WorkAreaWidth = 3;
 	internal const int FoundationDepth = 7;
+	internal const int OceanStiltDepth = 11;
 	internal const int BannerHeight = 3;
 	internal static readonly Point Home = new(3, Height - 1);
 	internal static readonly Point BannerOffset = new(6, 1);
@@ -39,28 +48,50 @@ internal static class ForestHouse
 		new(TileID.ClosedDoor, new Rectangle(0, DoorTop, 1, 3)),
 	];
 
-	internal static Point? FindSite(StructureMap? structures)
-	{
-		const int minimumDistance = 110;
-		const int maximumDistance = 720;
-		int surface = (int)Main.worldSurface;
+	internal static Point? FindSite(StructureMap? structures) =>
+		FindSiteForBiome(VillageBiome.Forest, null, structures);
 
-		for (int distance = minimumDistance; distance <= maximumDistance; distance++)
+	internal static Point? FindUndergroundSite(Func<Point, bool> canReserve, StructureMap? structures = null) =>
+		FindSiteForBiome(VillageBiome.Cave, canReserve, structures);
+
+	internal static Point? FindSiteForBiome(VillageBiome biome, Func<Point, bool>? canReserve,
+		StructureMap? structures = null, IReadOnlyList<Rectangle>? ruinedPlots = null)
+	{
+		VillageLayer layer = VillageBiomeCatalog.Get(biome).Layer;
+		if (biome == VillageBiome.Forest)
 		{
-			Point? site = FindSiteInColumn(Main.spawnTileX + distance, surface, structures)
-				?? FindSiteInColumn(Main.spawnTileX - distance, surface, structures);
-			if (site.HasValue)
+			const int minimumDistance = 110;
+			const int maximumDistance = 720;
+			int surface = (int)Main.worldSurface;
+			for (int distance = minimumDistance; distance <= maximumDistance; distance++)
 			{
-				return site;
+				Point? site = FindSurfaceSite(Main.spawnTileX + distance, surface, biome, canReserve, structures, ruinedPlots)
+					?? FindSurfaceSite(Main.spawnTileX - distance, surface, biome, canReserve, structures, ruinedPlots);
+				if (site.HasValue)
+				{
+					return site;
+				}
 			}
+
+			return null;
 		}
 
-		return null;
-	}
+		if (biome == VillageBiome.Ocean)
+		{
+			return FindOceanSite(canReserve, structures, ruinedPlots);
+		}
 
-	private static Point? FindSiteInColumn(int center, int surface, StructureMap? structures)
-	{
-		return FindSurfaceSite(center, surface, null, structures);
+		if (layer == VillageLayer.Surface)
+		{
+			return FindBiomeSurfaceSite(biome, canReserve, structures, ruinedPlots);
+		}
+
+		if (layer == VillageLayer.Underworld)
+		{
+			return FindUnderworldSite(canReserve, structures, ruinedPlots);
+		}
+
+		return FindBiomeUndergroundSite(biome, canReserve, structures, ruinedPlots);
 	}
 
 	internal static Rectangle PlotBounds(Point origin) =>
@@ -69,7 +100,12 @@ internal static class ForestHouse
 	internal static Point? FindNewSite(Point around, bool underground, Func<Point, bool> canReserve, StructureMap? structures = null) =>
 		FindNewSite([around], underground, canReserve, structures);
 
-	internal static Point? FindNewSite(IReadOnlyList<Point> anchors, bool underground, Func<Point, bool> canReserve, StructureMap? structures = null)
+	internal static Point? FindNewSite(IReadOnlyList<Point> anchors, bool underground, Func<Point, bool> canReserve,
+		StructureMap? structures = null) =>
+		FindNewSiteForBiome(anchors, underground ? VillageBiome.Cave : VillageBiome.Forest, canReserve, structures);
+
+	internal static Point? FindNewSiteForBiome(IReadOnlyList<Point> anchors, VillageBiome biome,
+		Func<Point, bool> canReserve, StructureMap? structures = null, IReadOnlyList<Rectangle>? ruinedPlots = null)
 	{
 		if (anchors.Count == 0)
 		{
@@ -77,7 +113,8 @@ internal static class ForestHouse
 		}
 
 		int surface = (int)Main.worldSurface;
-		if (!underground)
+		VillageLayer layer = VillageBiomeCatalog.Get(biome).Layer;
+		if (layer == VillageLayer.Surface)
 		{
 			ReadOnlySpan<int> surfaceBands = [180, 460, 820];
 			var visitedColumns = new HashSet<int>();
@@ -89,7 +126,7 @@ internal static class ForestHouse
 					{
 						int rightColumn = anchor.X + distance;
 						if (visitedColumns.Add(rightColumn)
-							&& FindSurfaceSite(rightColumn, surface, canReserve, structures) is Point rightSite)
+							&& FindSurfaceSiteForExpansion(rightColumn, surface, biome, canReserve, structures, ruinedPlots) is Point rightSite)
 						{
 							return rightSite;
 						}
@@ -98,7 +135,7 @@ internal static class ForestHouse
 						{
 							int leftColumn = anchor.X - distance;
 							if (visitedColumns.Add(leftColumn)
-								&& FindSurfaceSite(leftColumn, surface, canReserve, structures) is Point leftSite)
+								&& FindSurfaceSiteForExpansion(leftColumn, surface, biome, canReserve, structures, ruinedPlots) is Point leftSite)
 							{
 								return leftSite;
 							}
@@ -109,6 +146,13 @@ internal static class ForestHouse
 
 			return null;
 		}
+
+		int layerFirstY = layer == VillageLayer.Underworld
+			? Math.Max(surface + Height + 16, Main.maxTilesY - 195)
+			: surface + Height + 8;
+		int layerLastY = layer == VillageLayer.Underworld
+			? Main.maxTilesY - 52
+			: Main.maxTilesY - 220;
 
 		ReadOnlySpan<(int HorizontalRadius, int VerticalRadius)> bands =
 		[
@@ -123,13 +167,13 @@ internal static class ForestHouse
 			{
 				foreach (Point anchor in anchors)
 				{
-					int firstGround = Math.Max(surface + Height + 8, anchor.Y - verticalRadius);
-					int lastGround = Math.Min(Main.maxTilesY - 220, anchor.Y + verticalRadius);
+					int firstGround = Math.Max(layerFirstY, anchor.Y - verticalRadius);
+					int lastGround = Math.Min(layerLastY, anchor.Y + verticalRadius);
 					int anchorBucket = anchor.Y / 8;
 
 					int rightColumn = anchor.X + distance;
 					if (visited.Add((rightColumn, anchorBucket))
-						&& FindCaveSite(rightColumn, firstGround, lastGround, canReserve, structures, anchor.Y) is Point rightSite)
+						&& FindCaveSite(rightColumn, firstGround, lastGround, biome, canReserve, structures, anchor.Y, ruinedPlots) is Point rightSite)
 					{
 						return rightSite;
 					}
@@ -138,7 +182,7 @@ internal static class ForestHouse
 					{
 						int leftColumn = anchor.X - distance;
 						if (visited.Add((leftColumn, anchorBucket))
-							&& FindCaveSite(leftColumn, firstGround, lastGround, canReserve, structures, anchor.Y) is Point leftSite)
+							&& FindCaveSite(leftColumn, firstGround, lastGround, biome, canReserve, structures, anchor.Y, ruinedPlots) is Point leftSite)
 						{
 							return leftSite;
 						}
@@ -150,20 +194,221 @@ internal static class ForestHouse
 		return null;
 	}
 
-	internal static Point? FindUndergroundSite(Func<Point, bool> canReserve, StructureMap? structures = null)
+	private static Point? FindSurfaceSiteForExpansion(int column, int surface, VillageBiome villageBiome,
+		Func<Point, bool>? canReserve, StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
-		const int searchRadius = 720;
-		int center = Main.maxTilesX / 2;
-		int firstGround = (int)Main.worldSurface + Height + 16;
-		int lastGround = Main.maxTilesY - 220;
-		Point? site = FindCaveSite(center, firstGround, lastGround, canReserve, structures);
-		for (int distance = 1; !site.HasValue && distance <= searchRadius; distance++)
+		if (villageBiome == VillageBiome.Ocean)
 		{
-			site = FindCaveSite(center + distance, firstGround, lastGround, canReserve, structures)
-				?? FindCaveSite(center - distance, firstGround, lastGround, canReserve, structures);
+			return FindOceanSiteInColumn(column, surface, canReserve, structures, ruinedPlots);
 		}
 
-		return site;
+		// Allow expansion onto spread-biome ground too (e.g. Desert village expanding into Crimson sand).
+		if (FindSurfaceSite(column, surface, villageBiome, canReserve, structures, ruinedPlots) is Point nativeSite)
+		{
+			return nativeSite;
+		}
+
+		if (!CanSearchColumn(column))
+		{
+			return null;
+		}
+
+		int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 180);
+		int ground = FindSurface(column, firstY, surface);
+		if (ground < 0)
+		{
+			return null;
+		}
+
+		VillageBiome local = VillageBiomeCatalog.DetectBiomeAt(column, ground);
+		if (local != villageBiome && VillageBiomeCatalog.Get(local).Layer == VillageLayer.Surface
+			&& local is VillageBiome.Corruption or VillageBiome.Crimson or VillageBiome.Hallow or VillageBiome.Graveyard)
+		{
+			return FindSiteAboveGround(column, ground, local, canReserve, structures, ruinedPlots);
+		}
+
+		return null;
+	}
+
+	private static Point? FindBiomeSurfaceSite(VillageBiome biome, Func<Point, bool>? canReserve,
+		StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots)
+	{
+		int surface = (int)Main.worldSurface;
+		int step = 8;
+		int leftBound = 80;
+		int rightBound = Main.maxTilesX - 80;
+		for (int x = leftBound; x <= rightBound; x += step)
+		{
+			if (!CanSearchColumn(x))
+			{
+				continue;
+			}
+
+			int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 180);
+			int ground = FindSurface(x, firstY, surface);
+			if (ground < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, ground], biome))
+			{
+				continue;
+			}
+
+			if (VillageBiomeCatalog.DetectBiomeAt(x, ground) != biome)
+			{
+				continue;
+			}
+
+			if (FindSiteAboveGround(x, ground, biome, canReserve, structures, ruinedPlots) is Point site)
+			{
+				return site;
+			}
+		}
+
+		return null;
+	}
+
+	private static Point? FindOceanSite(Func<Point, bool>? canReserve, StructureMap? structures,
+		IReadOnlyList<Rectangle>? ruinedPlots)
+	{
+		int surface = (int)Main.worldSurface;
+		// Check both west and east ocean coastlines.
+		for (int offset = 60; offset <= 340; offset += 6)
+		{
+			Point? west = FindOceanSiteInColumn(offset, surface, canReserve, structures, ruinedPlots);
+			if (west.HasValue)
+			{
+				return west;
+			}
+
+			Point? east = FindOceanSiteInColumn(Main.maxTilesX - offset, surface, canReserve, structures, ruinedPlots);
+			if (east.HasValue)
+			{
+				return east;
+			}
+		}
+
+		return null;
+	}
+
+	private static Point? FindOceanSiteInColumn(int center, int surface, Func<Point, bool>? canReserve,
+		StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots)
+	{
+		if (!CanSearchColumn(center) || !VillageBiomeCatalog.IsOceanColumn(center))
+		{
+			return null;
+		}
+
+		int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 160);
+		int ground = FindSurface(center, firstY, surface + 35);
+		if (ground < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[center, ground], VillageBiome.Ocean))
+		{
+			return null;
+		}
+
+		// Find highest water surface above ground so stilt houses sit safely dry above the waves.
+		int waterSurface = ground;
+		for (int y = ground - 1; y >= Math.Max(20, ground - OceanStiltDepth); y--)
+		{
+			if (Main.tile[center, y].LiquidAmount > 0 && Main.tile[center, y].LiquidType == LiquidID.Water)
+			{
+				waterSurface = y;
+			}
+			else if (waterSurface < ground)
+			{
+				break;
+			}
+		}
+
+		int left = center - Width / 2;
+		int highestFloorSupport = waterSurface;
+		int lowestSeabed = ground;
+		for (int x = left - WorkAreaWidth; x < left + Width; x++)
+		{
+			int colGround = FindSurface(x, ground - MaximumRelief, ground + OceanStiltDepth);
+			if (colGround < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, colGround], VillageBiome.Ocean))
+			{
+				return null;
+			}
+
+			lowestSeabed = Math.Max(lowestSeabed, colGround);
+			highestFloorSupport = Math.Min(highestFloorSupport, colGround);
+		}
+
+		if (lowestSeabed - highestFloorSupport > OceanStiltDepth)
+		{
+			return null;
+		}
+
+		int floorTop = Math.Min(highestFloorSupport, waterSurface) - 1;
+		Point origin = new(left, floorTop - (Height - 1));
+		if (WorldGen.InWorld(origin.X, origin.Y, 20)
+			&& !VillageBiomeCatalog.IsProtectedStructureNear(PlotBounds(origin))
+			&& (canReserve is null || canReserve(origin))
+			&& CanReserve(origin, VillageBiome.Ocean, trimGrowth: true, ruinedPlots)
+			&& (structures is null || structures.CanPlace(PlotBounds(origin), padding: 2)))
+		{
+			return origin;
+		}
+
+		return null;
+	}
+
+	private static Point? FindBiomeUndergroundSite(VillageBiome biome, Func<Point, bool>? canReserve,
+		StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots)
+	{
+		int firstGround = (int)Main.worldSurface + Height + 16;
+		int lastGround = Main.maxTilesY - 220;
+		if (biome == VillageBiome.Cave)
+		{
+			const int searchRadius = 720;
+			int center = Main.maxTilesX / 2;
+			Point? site = FindCaveSite(center, firstGround, lastGround, biome, canReserve, structures, null, ruinedPlots);
+			for (int distance = 1; !site.HasValue && distance <= searchRadius; distance++)
+			{
+				site = FindCaveSite(center + distance, firstGround, lastGround, biome, canReserve, structures, null, ruinedPlots)
+					?? FindCaveSite(center - distance, firstGround, lastGround, biome, canReserve, structures, null, ruinedPlots);
+			}
+
+			return site;
+		}
+
+		// Scan across the world at stride 10 for specific underground biomes.
+		for (int x = 100; x < Main.maxTilesX - 100; x += 10)
+		{
+			if (FindCaveSite(x, firstGround, lastGround, biome, canReserve, structures, null, ruinedPlots) is Point found)
+			{
+				return found;
+			}
+		}
+
+		return null;
+	}
+
+	private static Point? FindUnderworldSite(Func<Point, bool>? canReserve, StructureMap? structures,
+		IReadOnlyList<Rectangle>? ruinedPlots)
+	{
+		int firstGround = Main.maxTilesY - 190;
+		int lastGround = Main.maxTilesY - 52;
+		int center = Main.maxTilesX / 2;
+		for (int distance = 0; distance <= Main.maxTilesX / 2 - 120; distance += 8)
+		{
+			Point? right = FindCaveSite(center + distance, firstGround, lastGround, VillageBiome.Underworld,
+				canReserve, structures, null, ruinedPlots);
+			if (right.HasValue)
+			{
+				return right;
+			}
+
+			if (distance > 0)
+			{
+				Point? left = FindCaveSite(center - distance, firstGround, lastGround, VillageBiome.Underworld,
+					canReserve, structures, null, ruinedPlots);
+				if (left.HasValue)
+				{
+					return left;
+				}
+			}
+		}
+
+		return null;
 	}
 
 	private static bool CanSearchColumn(int center)
@@ -172,7 +417,8 @@ internal static class ForestHouse
 		return left >= 36 && left + Width < Main.maxTilesX - 36;
 	}
 
-	private static Point? FindSurfaceSite(int center, int surface, Func<Point, bool>? canReserve, StructureMap? structures)
+	private static Point? FindSurfaceSite(int center, int surface, VillageBiome biome, Func<Point, bool>? canReserve,
+		StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
 		if (!CanSearchColumn(center))
 		{
@@ -186,11 +432,12 @@ internal static class ForestHouse
 		}
 
 		int ground = FindSurface(center, firstY, surface);
-		return ground < 0 ? null : FindSiteAboveGround(center, ground, false, canReserve, structures);
+		return ground < 0 ? null : FindSiteAboveGround(center, ground, biome, canReserve, structures, ruinedPlots);
 	}
 
-	private static Point? FindCaveSite(int center, int firstGround, int lastGround, Func<Point, bool> canReserve,
-		StructureMap? structures, int? preferredY = null)
+	private static Point? FindCaveSite(int center, int firstGround, int lastGround, VillageBiome biome,
+		Func<Point, bool>? canReserve, StructureMap? structures, int? preferredY = null,
+		IReadOnlyList<Rectangle>? ruinedPlots = null)
 	{
 		if (!CanSearchColumn(center) || firstGround > lastGround)
 		{
@@ -200,17 +447,19 @@ internal static class ForestHouse
 		Point? bestSite = null;
 		int bestVerticalDistance = int.MaxValue;
 		int openHeight = 0;
-		for (int y = firstGround - Height - MaximumRelief; y <= lastGround; y++)
+		for (int y = Math.Max(20, firstGround - Height - MaximumRelief); y <= lastGround; y++)
 		{
 			Tile tile = Main.tile[center, y];
-			if (!tile.HasTile && IsSiteBackground(tile, underground: true) && !HasOtherObstruction(tile))
+			bool inRuin = IsInRuinedPlots(center, y, ruinedPlots);
+			if ((!tile.HasTile || inRuin) && (inRuin || VillageBiomeCatalog.IsBackgroundForBiome(tile, biome)) && !HasOtherObstruction(tile))
 			{
 				openHeight++;
 				continue;
 			}
 
-			if (y >= firstGround && openHeight >= Height && IsSiteGround(tile, underground: true)
-				&& FindSiteAboveGround(center, y, true, canReserve, structures) is Point site)
+			if (y >= firstGround && openHeight >= Height && VillageBiomeCatalog.IsGroundForBiome(tile, biome)
+				&& (biome == VillageBiome.Cave || biome == VillageBiome.Underworld || VillageBiomeCatalog.DetectBiomeAt(center, y) == biome)
+				&& FindSiteAboveGround(center, y, biome, canReserve, structures, ruinedPlots) is Point site)
 			{
 				if (preferredY is not int targetY)
 				{
@@ -231,7 +480,8 @@ internal static class ForestHouse
 		return bestSite;
 	}
 
-	private static Point? FindSiteAboveGround(int center, int ground, bool underground, Func<Point, bool>? canReserve, StructureMap? structures)
+	private static Point? FindSiteAboveGround(int center, int ground, VillageBiome biome, Func<Point, bool>? canReserve,
+		StructureMap? structures, IReadOnlyList<Rectangle>? ruinedPlots = null)
 	{
 		int left = center - Width / 2;
 		int highest = ground;
@@ -239,7 +489,7 @@ internal static class ForestHouse
 		for (int x = left - WorkAreaWidth; x < left + Width; x++)
 		{
 			int groundY = FindSurface(x, ground - MaximumRelief, ground + MaximumRelief);
-			if (groundY < 0 || !IsSiteGround(Main.tile[x, groundY], underground))
+			if (groundY < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, groundY], biome))
 			{
 				return null;
 			}
@@ -253,13 +503,13 @@ internal static class ForestHouse
 			return null;
 		}
 
-		// Raise the floor one tile further when surface plants occupy the first row above the ground.
 		for (int clearance = 1; clearance <= 2; clearance++)
 		{
 			Point origin = new(left, highest - (Height - 1) - clearance);
 			if (WorldGen.InWorld(origin.X, origin.Y, 20)
+				&& !VillageBiomeCatalog.IsProtectedStructureNear(PlotBounds(origin))
 				&& (canReserve is null || canReserve(origin))
-				&& CanReserve(origin, underground, trimGrowth: true)
+				&& CanReserve(origin, biome, trimGrowth: true, ruinedPlots)
 				&& (structures is null || structures.CanPlace(PlotBounds(origin), padding: 2)))
 			{
 				return origin;
@@ -271,7 +521,9 @@ internal static class ForestHouse
 
 	private static int FindSurface(int x, int firstY, int lastY)
 	{
-		for (int y = firstY; y <= lastY; y++)
+		int start = Math.Max(10, firstY);
+		int end = Math.Min(Main.maxTilesY - 10, lastY);
+		for (int y = start; y <= end; y++)
 		{
 			Tile tile = Main.tile[x, y];
 			if (tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType])
@@ -283,14 +535,19 @@ internal static class ForestHouse
 		return -1;
 	}
 
-	internal static int FindGroundY(int x, Point origin) => FindSiteGroundY(x, origin, underground: false);
+	internal static int FindGroundY(int x, Point origin) => FindSiteGroundY(x, origin, VillageBiome.Forest);
 
-	internal static int FindSiteGroundY(int x, Point origin, bool underground)
+	internal static int FindSiteGroundY(int x, Point origin, bool underground) =>
+		FindSiteGroundY(x, origin, underground ? VillageBiome.Cave : VillageBiome.Forest);
+
+	internal static int FindSiteGroundY(int x, Point origin, VillageBiome biome)
 	{
+		int maxDepth = biome == VillageBiome.Ocean ? OceanStiltDepth : FoundationDepth;
 		int firstY = origin.Y + Height;
-		for (int y = firstY; y < firstY + FoundationDepth; y++)
+		int endY = Math.Min(Main.maxTilesY - 8, firstY + maxDepth);
+		for (int y = firstY; y < endY; y++)
 		{
-			if (IsSiteGround(Main.tile[x, y], underground))
+			if (VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, y], biome))
 			{
 				return y;
 			}
@@ -299,21 +556,11 @@ internal static class ForestHouse
 		return -1;
 	}
 
-	private static bool IsSiteGround(Tile tile, bool underground) =>
-		tile.HasUnactuatedTile && (tile.TileType is TileID.Grass or TileID.Dirt || underground && tile.TileType == TileID.Stone);
-
-	private static bool IsSiteBackground(Tile tile, bool underground) =>
-		tile.WallType == WallID.None
-		|| underground && tile.WallColor == PaintID.None && !tile.IsWallInvisible && !tile.IsWallFullbright
-			&& tile.WallType is WallID.DirtUnsafe or WallID.DirtUnsafe1 or WallID.DirtUnsafe2 or WallID.DirtUnsafe3 or WallID.DirtUnsafe4
-				or WallID.CaveUnsafe or WallID.Cave2Unsafe or WallID.Cave3Unsafe or WallID.Cave4Unsafe
-				or WallID.Cave5Unsafe or WallID.Cave6Unsafe or WallID.Cave7Unsafe or WallID.Cave8Unsafe or WallID.GrassUnsafe
-				or WallID.RocksUnsafe1 or WallID.RocksUnsafe2 or WallID.RocksUnsafe3 or WallID.RocksUnsafe4;
-
-	private static bool CanReserve(Point origin, bool underground, bool trimGrowth)
+	private static bool CanReserve(Point origin, VillageBiome biome, bool trimGrowth, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
-		if (!HasFoundation(origin, underground, requireGrass: !underground)
-			|| !CanUseFootings(origin, HouseStage.Frame, underground, existingPosts: false, trimGrowth))
+		bool underground = VillageBiomeCatalog.IsUndergroundLayer(biome);
+		if (!HasFoundation(origin, biome, requireGrass: biome == VillageBiome.Forest)
+			|| !CanUseFootings(origin, HouseStage.Frame, HouseBlueprint.For(biome), existingPosts: false, trimGrowth, ruinedPlots))
 		{
 			return false;
 		}
@@ -326,9 +573,11 @@ internal static class ForestHouse
 				int worldX = origin.X + x;
 				int worldY = origin.Y + y;
 				Tile tile = Main.tile[worldX, worldY];
+				bool inRuin = IsInRuinedPlots(worldX, worldY, ruinedPlots) && !IsProtectedChestTile(worldX, worldY);
 				bool canTrim = trimGrowth && x >= 0 && IsFrame(x, y) && IsWildGrowth(worldX, worldY, tile);
-				if (!IsSiteBackground(tile, underground) || HasOtherObstruction(tile)
-					|| (tile.HasTile && !canTrim))
+				if ((!inRuin && !VillageBiomeCatalog.IsBackgroundForBiome(tile, biome))
+					|| HasOtherObstruction(tile)
+					|| (tile.HasTile && !canTrim && !inRuin))
 				{
 					return false;
 				}
@@ -342,7 +591,8 @@ internal static class ForestHouse
 			{
 				for (int y = bounds.Top; y < bounds.Bottom; y++)
 				{
-					if (!IsSiteBackground(Main.tile[x, y], underground: true))
+					if (!IsInRuinedPlots(x, y, ruinedPlots)
+						&& !VillageBiomeCatalog.IsBackgroundForBiome(Main.tile[x, y], biome))
 					{
 						return false;
 					}
@@ -353,13 +603,13 @@ internal static class ForestHouse
 		return true;
 	}
 
-	private static bool HasFoundation(Point origin, bool underground, bool requireGrass = false)
+	private static bool HasFoundation(Point origin, VillageBiome biome, bool requireGrass = false)
 	{
 		int grassTiles = 0;
 		for (int x = 0; x < Width; x++)
 		{
 			int worldX = origin.X + x;
-			int ground = FindSiteGroundY(worldX, origin, underground);
+			int ground = FindSiteGroundY(worldX, origin, biome);
 			if (ground < 0)
 			{
 				return false;
@@ -374,12 +624,17 @@ internal static class ForestHouse
 		return !requireGrass || grassTiles >= Width / 2;
 	}
 
-	private static bool CanUseFootings(Point origin, HouseStage stage, bool underground, bool existingPosts, bool trimGrowth)
+	private static bool CanUseFootings(Point origin, HouseStage stage, HouseBlueprint blueprint,
+		bool existingPosts, bool trimGrowth, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
+		VillageBiome biome = blueprint.Primary;
+		ushort postTile = VillageBiomeCatalog.Get(biome).FrameTile;
+		bool allowWaterBelow = biome == VillageBiome.Ocean;
+
 		foreach (int postColumn in PostColumns)
 		{
 			int x = origin.X + postColumn;
-			int ground = FindSiteGroundY(x, origin, underground);
+			int ground = FindSiteGroundY(x, origin, biome);
 			if (ground < 0)
 			{
 				return false;
@@ -388,10 +643,13 @@ internal static class ForestHouse
 			for (int y = origin.Y + Height; y < ground; y++)
 			{
 				Tile tile = Main.tile[x, y];
-				bool plannedPost = existingPosts && IsSolidWoodBlock(tile);
+				bool plannedPost = existingPosts && IsSolidFrameBlock(tile, postTile);
+				bool inRuin = stage == HouseStage.Frame && IsInRuinedPlots(x, y, ruinedPlots) && !IsProtectedChestTile(x, y);
 				bool canTrim = trimGrowth && stage == HouseStage.Frame && IsWildGrowth(x, y, tile);
-				if (!IsSiteBackground(tile, underground) || HasOtherObstruction(tile)
-					|| (tile.HasTile && !plannedPost && !canTrim)
+				bool obstruction = allowWaterBelow ? HasNonWaterObstruction(tile) : HasOtherObstruction(tile);
+				if ((!inRuin && !VillageBiomeCatalog.IsBackgroundForBiome(tile, biome))
+					|| obstruction
+					|| (tile.HasTile && !plannedPost && !canTrim && !inRuin)
 					|| (stage > HouseStage.Frame && !plannedPost))
 				{
 					return false;
@@ -408,28 +666,42 @@ internal static class ForestHouse
 			|| tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire;
 	}
 
-	private static bool IsSolidWoodBlock(Tile tile) =>
-		tile.HasUnactuatedTile && tile.TileType == TileID.WoodBlock && !tile.IsHalfBlock && tile.Slope == SlopeType.Solid;
+	private static bool HasNonWaterObstruction(Tile tile)
+	{
+		return (tile.LiquidAmount != 0 && tile.LiquidType != LiquidID.Water) || tile.HasActuator
+			|| tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire;
+	}
+
+	private static bool IsSolidFrameBlock(Tile tile, ushort expectedTile) =>
+		tile.HasUnactuatedTile && tile.TileType == expectedTile && !tile.IsHalfBlock && tile.Slope == SlopeType.Solid;
 
 	internal static bool IsWildGrowth(int x, int y, Tile tile)
 	{
 		if (!tile.HasUnactuatedTile || tile.TileColor != PaintID.None || tile.IsTileInvisible || tile.IsTileFullbright
-			|| tile.TileType is not (TileID.Plants or TileID.Plants2))
+			|| tile.TileType is not (TileID.Plants or TileID.Plants2 or TileID.JunglePlants or TileID.JunglePlants2
+				or TileID.CorruptPlants or TileID.CrimsonPlants or TileID.HallowedPlants or TileID.HallowedPlants2
+				or TileID.MushroomPlants or TileID.AshPlants))
 		{
 			return false;
 		}
 
 		Tile ground = Main.tile[x, y + 1];
-		return ground.HasUnactuatedTile && ground.TileType == TileID.Grass;
+		return ground.HasUnactuatedTile && Main.tileSolid[ground.TileType];
 	}
 
 	internal static bool CanAdvance(Point origin, HouseStage stage) =>
-		CanAdvanceInSite(origin, stage, underground: false);
+		CanAdvanceBlueprint(origin, stage, HouseBlueprint.For(VillageBiome.Forest));
 
-	internal static bool CanAdvanceInSite(Point origin, HouseStage stage, bool underground)
+	internal static bool CanAdvanceInSite(Point origin, HouseStage stage, bool underground) =>
+		CanAdvanceBlueprint(origin, stage, HouseBlueprint.For(underground ? VillageBiome.Cave : VillageBiome.Forest));
+
+	internal static bool CanAdvanceBlueprint(Point origin, HouseStage stage, HouseBlueprint blueprint,
+		IReadOnlyList<Rectangle>? ruinedPlots = null)
 	{
-		if (!HasFoundation(origin, underground)
-			|| !CanUseFootings(origin, stage, underground, existingPosts: true, trimGrowth: !underground))
+		VillageBiome biome = blueprint.Primary;
+		bool trimGrowth = !VillageBiomeCatalog.IsUndergroundLayer(biome);
+		if (!HasFoundation(origin, biome)
+			|| !CanUseFootings(origin, stage, blueprint, existingPosts: true, trimGrowth, ruinedPlots))
 		{
 			return false;
 		}
@@ -448,28 +720,32 @@ internal static class ForestHouse
 		{
 			for (int x = 0; x < Width; x++)
 			{
-				Tile tile = Main.tile[origin.X + x, origin.Y + y];
+				int worldX = origin.X + x;
+				int worldY = origin.Y + y;
+				Tile tile = Main.tile[worldX, worldY];
 				if (HasOtherObstruction(tile))
 				{
 					return false;
 				}
 
 				bool frame = IsFrame(x, y);
-				int plannedTile = frame ? TileID.WoodBlock : GetFurnitureTile(x, y, stage);
-				if (openDoor.Contains(origin.X + x, origin.Y + y))
+				int plannedTile = frame ? GetPlannedFrameTile(x, y, blueprint) : GetFurnitureTile(x, y, stage);
+				if (openDoor.Contains(worldX, worldY))
 				{
 					plannedTile = TileID.OpenDoor;
 				}
 
-				ushort plannedWall = IsInterior(x, y) ? WallID.Wood : WallID.None;
-				bool trimGrowth = !underground && stage == HouseStage.Frame && frame && IsWildGrowth(origin.X + x, origin.Y + y, tile);
+				ushort plannedWall = IsInterior(x, y) ? GetPlannedWall(x, y, blueprint) : WallID.None;
+				bool inRuin = stage == HouseStage.Frame && IsInRuinedPlots(worldX, worldY, ruinedPlots)
+					&& !IsProtectedChestTile(worldX, worldY);
+				bool canTrim = trimGrowth && stage == HouseStage.Frame && frame && IsWildGrowth(worldX, worldY, tile);
 				bool validPlannedTile = frame
-					? IsSolidWoodBlock(tile)
+					? IsSolidFrameBlock(tile, (ushort)plannedTile)
 					: tile.HasUnactuatedTile && tile.TileType == plannedTile;
-				bool wallAllowed = stage == HouseStage.Furnishings && plannedWall == WallID.Wood
+				bool wallAllowed = stage == HouseStage.Furnishings && plannedWall != WallID.None
 					? tile.WallType == plannedWall
-					: IsSiteBackground(tile, underground) || stage >= HouseStage.Walls && tile.WallType == plannedWall;
-				if ((tile.HasTile && !validPlannedTile && !trimGrowth)
+					: inRuin || VillageBiomeCatalog.IsBackgroundForBiome(tile, biome) || stage >= HouseStage.Walls && tile.WallType == plannedWall;
+				if ((tile.HasTile && !validPlannedTile && !canTrim && !inRuin)
 					|| (frame && stage > HouseStage.Frame && !validPlannedTile)
 					|| !wallAllowed)
 				{
@@ -482,25 +758,39 @@ internal static class ForestHouse
 	}
 
 	internal static bool BuildStage(Point origin, HouseStage stage) =>
-		BuildSiteStage(origin, stage, underground: false);
+		BuildBlueprintStage(origin, stage, HouseBlueprint.For(VillageBiome.Forest));
 
-	internal static bool BuildSiteStage(Point origin, HouseStage stage, bool underground) => stage switch
+	internal static bool BuildSiteStage(Point origin, HouseStage stage, bool underground) =>
+		BuildBlueprintStage(origin, stage, HouseBlueprint.For(underground ? VillageBiome.Cave : VillageBiome.Forest));
+
+	internal static bool BuildBlueprintStage(Point origin, HouseStage stage, HouseBlueprint blueprint,
+		IReadOnlyList<Rectangle>? ruinedPlots = null) => stage switch
 	{
-		HouseStage.Frame => BuildFrame(origin, underground),
-		HouseStage.Walls => BuildWalls(origin, underground),
-		HouseStage.Furnishings => BuildFurnishings(origin, underground),
+		HouseStage.Frame => BuildFrame(origin, blueprint, ruinedPlots),
+		HouseStage.Walls => BuildWalls(origin, blueprint),
+		HouseStage.Furnishings => BuildFurnishings(origin, blueprint),
 		_ => false,
 	};
 
-	private static bool BuildFrame(Point origin, bool underground)
+	private static bool BuildFrame(Point origin, HouseBlueprint blueprint, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
+		VillageBiome biome = blueprint.Primary;
+		bool trimGrowth = !VillageBiomeCatalog.IsUndergroundLayer(biome);
+		ushort postTile = VillageBiomeCatalog.Get(biome).FrameTile;
+
+		// Demolish ruined structure tiles/walls inside this footprint first when reclaiming an abandoned ruin.
+		if (ruinedPlots is { Count: > 0 })
+		{
+			DemolishRuinsInFootprint(origin, ruinedPlots);
+		}
+
 		foreach (int postColumn in PostColumns)
 		{
 			int x = origin.X + postColumn;
-			int ground = FindSiteGroundY(x, origin, underground);
+			int ground = FindSiteGroundY(x, origin, biome);
 			for (int y = ground - 1; y >= origin.Y + Height; y--)
 			{
-				if (!PlaceWoodBlock(x, y, trimGrowth: !underground))
+				if (!PlaceSolidBlock(x, y, postTile, trimGrowth))
 				{
 					return false;
 				}
@@ -511,7 +801,7 @@ internal static class ForestHouse
 		{
 			for (int x = 0; x < Width; x++)
 			{
-				if (IsFrame(x, y) && !PlaceWoodBlock(origin.X + x, origin.Y + y, trimGrowth: !underground))
+				if (IsFrame(x, y) && !PlaceSolidBlock(origin.X + x, origin.Y + y, GetPlannedFrameTile(x, y, blueprint), trimGrowth))
 				{
 					return false;
 				}
@@ -521,7 +811,43 @@ internal static class ForestHouse
 		return true;
 	}
 
-	private static bool PlaceWoodBlock(int x, int y, bool trimGrowth)
+	private static void DemolishRuinsInFootprint(Point origin, IReadOnlyList<Rectangle> ruinedPlots)
+	{
+		Rectangle area = new(origin.X, origin.Y, Width, Height + FoundationDepth);
+		bool prevDemolish = VillageSystem.DemolishingRuin;
+		VillageSystem.DemolishingRuin = true;
+		try
+		{
+			for (int x = area.Left; x < area.Right; x++)
+			{
+				for (int y = area.Top; y < area.Bottom; y++)
+				{
+					if (!WorldGen.InWorld(x, y, 4) || !IsInRuinedPlots(x, y, ruinedPlots) || IsProtectedChestTile(x, y))
+					{
+						continue;
+					}
+
+					Tile tile = Main.tile[x, y];
+					if (tile.HasTile && !VillageBiomeCatalog.IsProtectedStructureTile(tile))
+					{
+						WorldGen.KillTile(x, y, noItem: true);
+					}
+
+					if (tile.WallType != WallID.None && !VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType))
+					{
+						tile.WallType = WallID.None;
+						WorldGen.SquareWallFrame(x, y);
+					}
+				}
+			}
+		}
+		finally
+		{
+			VillageSystem.DemolishingRuin = prevDemolish;
+		}
+	}
+
+	private static bool PlaceSolidBlock(int x, int y, ushort blockType, bool trimGrowth)
 	{
 		Tile tile = Main.tile[x, y];
 		if (trimGrowth && IsWildGrowth(x, y, tile))
@@ -531,35 +857,37 @@ internal static class ForestHouse
 
 		if (!tile.HasTile)
 		{
-			WorldGen.PlaceTile(x, y, TileID.WoodBlock, mute: true);
+			WorldGen.PlaceTile(x, y, blockType, mute: true);
 		}
 
-		return IsSolidWoodBlock(tile);
+		return IsSolidFrameBlock(tile, blockType);
 	}
 
-	private static bool BuildWalls(Point origin, bool underground)
+	private static bool BuildWalls(Point origin, HouseBlueprint blueprint)
 	{
+		bool underground = VillageBiomeCatalog.IsUndergroundLayer(blueprint.Primary);
 		for (int y = 1; y < Height - 1; y++)
 		{
 			for (int x = 1; x < Width - 1; x++)
 			{
 				int worldX = origin.X + x;
 				int worldY = origin.Y + y;
+				ushort targetWall = GetPlannedWall(x, y, blueprint);
 				if (Main.tile[worldX, worldY].WallType == WallID.None)
 				{
-					WorldGen.PlaceWall(worldX, worldY, WallID.Wood, mute: true);
+					WorldGen.PlaceWall(worldX, worldY, targetWall, mute: true);
 				}
-				else if (underground && IsSiteBackground(Main.tile[worldX, worldY], underground: true))
+				else if (underground || VillageBiomeCatalog.IsBackgroundForBiome(Main.tile[worldX, worldY], blueprint.Primary))
 				{
 					Tile tile = Main.tile[worldX, worldY];
-					tile.WallType = WallID.Wood;
+					tile.WallType = targetWall;
 					tile.WallColor = PaintID.None;
 					tile.IsWallInvisible = false;
 					tile.IsWallFullbright = false;
 					WorldGen.SquareWallFrame(worldX, worldY);
 				}
 
-				if (Main.tile[worldX, worldY].WallType != WallID.Wood)
+				if (Main.tile[worldX, worldY].WallType != targetWall)
 				{
 					return false;
 				}
@@ -569,7 +897,7 @@ internal static class ForestHouse
 		return true;
 	}
 
-	private static bool BuildFurnishings(Point origin, bool underground)
+	private static bool BuildFurnishings(Point origin, HouseBlueprint blueprint)
 	{
 		bool doorOpen = !GetOpenDoorBounds(origin).IsEmpty;
 		foreach (Furnishing furnishing in Furniture)
@@ -585,7 +913,38 @@ internal static class ForestHouse
 			}
 		}
 
-		return TryPlaceBanner(origin, underground);
+		return TryPlaceBanner(origin, blueprint.Primary);
+	}
+
+	internal static ushort GetPlannedFrameTile(int x, int y, HouseBlueprint blueprint)
+	{
+		VillageBiomeSpec primary = VillageBiomeCatalog.Get(blueprint.Primary);
+		if (!blueprint.IsMixed)
+		{
+			return primary.FrameTile;
+		}
+
+		// Mixed style (e.g. Desert flat sandstone roof + Crimson red-brick doorway arch & side columns).
+		VillageBiomeSpec accent = VillageBiomeCatalog.Get(blueprint.Accent);
+		if (y == 0 || y == Height - 1)
+		{
+			return primary.FrameTile;
+		}
+
+		return accent.TrimTile;
+	}
+
+	internal static ushort GetPlannedWall(int x, int y, HouseBlueprint blueprint)
+	{
+		VillageBiomeSpec primary = VillageBiomeCatalog.Get(blueprint.Primary);
+		if (!blueprint.IsMixed)
+		{
+			return primary.WallTile;
+		}
+
+		VillageBiomeSpec accent = VillageBiomeCatalog.Get(blueprint.Accent);
+		bool borderAccent = x == 1 || x == Width - 2 || y == 1;
+		return borderAccent ? accent.WallTile : primary.WallTile;
 	}
 
 	internal static bool HasBanner(Point origin)
@@ -611,7 +970,10 @@ internal static class ForestHouse
 		return true;
 	}
 
-	internal static bool TryPlaceBanner(Point origin, bool underground)
+	internal static bool TryPlaceBanner(Point origin, bool underground) =>
+		TryPlaceBanner(origin, underground ? VillageBiome.Cave : VillageBiome.Forest);
+
+	internal static bool TryPlaceBanner(Point origin, VillageBiome biome)
 	{
 		if (HasBanner(origin))
 		{
@@ -634,7 +996,7 @@ internal static class ForestHouse
 			}
 		}
 
-		int style = underground ? VillageBanner.CaveStyle : VillageBanner.ForestStyle;
+		int style = VillageBanner.StyleForBiome(biome);
 		WorldGen.PlaceObject(x, topY, ModContent.TileType<VillageBanner>(), mute: true, style: style);
 		return HasBanner(origin);
 	}
@@ -651,7 +1013,6 @@ internal static class ForestHouse
 			return Rectangle.Empty;
 		}
 
-		// The vanilla door sheet has two columns for each swing direction.
 		int hingeFrameX = hinge.TileFrameX % (4 * frameStep);
 		if (hingeFrameX != 0 && hingeFrameX != 3 * frameStep)
 		{
@@ -798,10 +1159,32 @@ internal static class ForestHouse
 		return WorldGen.PlaceObject(bounds.X + data.Origin.X, bounds.Y + data.Origin.Y, furniture.Type, mute: true);
 	}
 
-	private static bool IsFrame(int x, int y)
+	private static bool IsInRuinedPlots(int x, int y, IReadOnlyList<Rectangle>? ruinedPlots)
 	{
-		return y == 0 || y == Height - 1 || x == Width - 1 || (x == 0 && y < DoorTop);
+		if (ruinedPlots is null)
+		{
+			return false;
+		}
+
+		for (int i = 0; i < ruinedPlots.Count; i++)
+		{
+			if (ruinedPlots[i].Contains(x, y))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
+
+	private static bool IsProtectedChestTile(int x, int y)
+	{
+		Tile tile = Main.tile[x, y];
+		return tile.HasTile && TileID.Sets.BasicChest[tile.TileType];
+	}
+
+	private static bool IsFrame(int x, int y) =>
+		y == 0 || y == Height - 1 || x == Width - 1 || (x == 0 && y < DoorTop);
 
 	private static bool IsInterior(int x, int y) => x > 0 && x < Width - 1 && y > 0 && y < Height - 1;
 

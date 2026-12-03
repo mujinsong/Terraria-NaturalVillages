@@ -6,13 +6,10 @@ Languages: English | 简体中文 | Français | Deutsch | Italiano | Русск�
 Surface and underground villages grow one household at a time. Once their homes are built, villagers take on jobs based on the village population: farming, mining, raising small animals, guarding the village, or hunting beyond its borders. Villages, jobs, and production progress are saved with the world.
 
 [list]
-[*][b]Organic villages[/b]: a forest village and an underground cave village settle on safe natural ground and expand house by house (frame → walls → furniture).
-[*][b]Farmer[/b]: grows Daybloom, Blinkroot, or Moonglow in a clay pot and stores the harvest in the village output chest.
-[*][b]Miner[/b] (underground only): mines naturally generated ore within reach and never touches ore placed by players.
-[*][b]Rancher[/b]: builds and tends bunny, squirrel, or snail cages next to the house.
-[*][b]Melee Guard / Archer[/b]: defend the village from hostile creatures without harming critters.
-[*][b]Hunter[/b]: leaves the village during the day to clear enemies outside its borders.
-[*][b]Village Banners & Raiding[/b]: every village house hangs its clan banner, reserving the room strictly for village residents so vanilla Town NPCs cannot move in. Craft and carry a [b]Raider's Mark[/b] (Work Bench: 10 Wood, 10 Stone Block, 3 Torch) to tear down banners (revoking village ownership) or attack villagers—provoking a village turns it permanently hostile toward you.
+[*][b]20 Biome Villages & Mixed Styles[/b]: 10 surface, 9 underground, and Underworld village styles with matching clan banners, Ocean stilt piers, underground chamber bridges, and mixed-style expansions when biomes spread.
+[*][b]Wild Residents & Fortified Towns[/b]: wandering residents roam the world to join villages or found new ones; at 10 households villages become fortified towns with keeps, gates, walls, watchtowers, and upgraded guard gear.
+[*][b]Livelihoods & Hunting[/b]: Farmers grow Pumpkins and 7 herbs, Miners extract natural underground ore safely, Ranchers tend critter cages, and Hunters bring biome monster drops home using bows, crossbows, or firearms.
+[*][b]Banners, Diplomacy & Revenge Day[/b]: Clan banners reserve rooms exclusively for villagers. Craft a [b]Raider's Mark[/b] to raid banners/villagers, a [b]War Declaration[/b] to spark inter-village war, or a [b]Revenge Horn[/b] to call Revenge Day at dawn; fallen villages become reclaimable ruins.
 [*][b]Multiplayer[/b]: construction, chests, and villager state are synced by the server.
 [/list]
 
@@ -24,13 +21,10 @@ Source code (MIT): [url=https://github.com/mujinsong/Terraria-NaturalVillages]gi
 地表和地下的村落会逐户扩建。居民盖完房后按人数转职，经营农田、采矿、圈养小动物，或负责防守与狩猎。村落、职业和生产进度随世界保存。
 
 [list]
-[*][b]自然村落[/b]：森林村落与地下洞穴村落会在安全的天然地面上定居，并按「框架 → 墙壁 → 家具」逐户扩建。
-[*][b]农夫[/b]：用黏土盆种植太阳花、闪耀根或月光草，收获后存入村民产出箱。
-[*][b]矿工[/b]（仅地下村落）：开采附近自然生成的矿石，不会碰玩家放置的矿石。
-[*][b]养殖户[/b]：在房屋旁建造并照看兔子、松鼠或蜗牛笼。
-[*][b]近战士兵 / 远程士兵[/b]：抵御进入村落的敌对生物，不会误伤小动物。
-[*][b]猎户[/b]：白天离开村落，清理边界外的敌人。
-[*][b]部落旗与敌对系统[/b]：每座村屋落成后都会挂上对应部落旗，仅限村落居民居住、阻止原版城镇 NPC 入住。在工作台制作并随身携带「[b]掠村令[/b]」（10 木材 + 10 石块 + 3 火把）即可拆毁部落旗（解除归属权）或攻击居民；激怒后该村落将对你永久敌对并主动反击。
+[*][b]20 种生态村落与混合风格[/b]：涵盖地表 10 种、地下 9 种与地狱共 20 套建材与部落旗样式，海洋高脚屋以栈桥相连、地下洞室自动铺桥修路，群系蔓延后自动开启混合风格扩建。
+[*][b]野生居民与十户升镇[/b]：流浪居民游荡入籍或拓荒建新村；满 10 户晋升城镇，建设主堡、城门、城墙、箭楼、分层要塞或港堡，并升级守军与猎户装备。
+[*][b]生产与狩猎[/b]：农夫种南瓜与 7 种草药、矿工开采自然矿石、养殖户照看动物笼、猎户持弓/弩/火器巡猎并将生态怪物战利品存入产出箱。
+[*][b]部落旗、外交道具与复仇日[/b]：部落旗独占村屋防原版 NPC 入住。合成「[b]掠村令[/b]」拆旗掠村、「[b]战书[/b]」引发两村互敌、「[b]复仇号角[/b]」预约次日复仇日出征；覆灭村落沦为可拆除重建的遗迹。
 [*][b]多人联机[/b]：建造、箱子与居民状态均由服务器同步。
 [/list]
 

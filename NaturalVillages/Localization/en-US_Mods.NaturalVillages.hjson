@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Village Resident
+		Wild: Wandering Resident
 
 		Roles: {
 			Farmer: Farmer
@@ -22,15 +23,67 @@ Items: {
 			Provoking a village turns its residents permanently hostile toward you
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Revenge Horn
+		Tooltip:
+			'''
+			Consumable
+			Schedules the next dawn as Revenge Day when hostile villages march to war
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: War Declaration
+		Tooltip:
+			'''
+			Use near a resident of one village to inscribe it, then near another village to spark mutual war
+			Consumed upon delivery
+			'''
+		RecordedTooltip: Inscribed Village: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Village Banner
+
+Biomes: {
+	Forest: Forest Village
+	Cave: Cave Village
+	Desert: Desert Village
+	Oasis: Oasis Village
+	Snow: Snow Village
+	Jungle: Jungle Village
+	Ocean: Ocean Village
+	Corruption: Corruption Village
+	Crimson: Crimson Village
+	Hallow: Hallow Village
+	Graveyard: Graveyard Village
+	UndergroundJungle: Underground Jungle Village
+	UndergroundSnow: Underground Snow Village
+	UndergroundCorruption: Underground Corruption Village
+	UndergroundCrimson: Underground Crimson Village
+	UndergroundHallow: Underground Hallow Village
+	GlowingMushroom: Glowing Mushroom Village
+	Granite: Granite Village
+	Marble: Marble Village
+	Underworld: Underworld Village
+}
 
 Messages: {
 	HousingClaimedByBanner: This house is claimed by a Village Banner and reserved for village residents.
 	BannerProtected: This Village Banner is protected. Carry a Raider's Mark to tear it down.
 	VillageHostileForest: "{0} has provoked the Forest Village! Its residents are now permanently hostile."
 	VillageHostileCave: "{0} has provoked the Cave Village! Its residents are now permanently hostile."
+	VillageHostileGeneric: "{0} has provoked {1}! Its residents are now permanently hostile."
+	VillagesAtWar: "{0} and {1} have declared permanent war on each other!"
+	VillageBecameTown: "{0} has grown into a fortified town!"
+	VillageRuined: "{0} has fallen into ruin."
+	RevengeDayScheduled: The Revenge Horn echoes across the land! Revenge Day will dawn tomorrow.
+	RevengeDayDawn: Dawn breaks on Revenge Day! Hostile villages march to battle!
+	RevengeDayEnded: The banners lower as Revenge Day comes to an end.
+	WarDeclarationNoResident: Stand close to a village resident to inscribe or deliver the War Declaration.
+	WarDeclarationRecorded: War Declaration inscribed for {0}. Deliver it to a resident of another village.
+	WarDeclarationSameVillage: This resident already belongs to the inscribed village. Deliver the scroll to another village.
 }
 
 Projectiles.ResidentArrow.DisplayName: Resident Arrow

@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Aldeão
+		Wild: Aldeão errante
 
 		Roles: {
 			Farmer: Fazendeiro
@@ -22,15 +23,67 @@ Items: {
 			Provocar uma aldeia torna seus habitantes permanentemente hostis a você
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Trombeta da vingança
+		Tooltip:
+			'''
+			Consumível
+			Agenda o próximo amanhecer como Dia da Vingança, quando aldeias hostis marcham para a guerra
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Declaração de guerra
+		Tooltip:
+			'''
+			Use perto de um aldeão para registrar sua aldeia e entregue a outra aldeia para iniciar guerra mútua
+			Consumida ao entregar
+			'''
+		RecordedTooltip: Aldeia registrada: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Estandarte da aldeia
+
+Biomes: {
+	Forest: Aldeia da floresta
+	Cave: Aldeia subterrânea
+	Desert: Aldeia do deserto
+	Oasis: Aldeia do oásis
+	Snow: Aldeia nevada
+	Jungle: Aldeia da selva
+	Ocean: Aldeia oceânica
+	Corruption: Aldeia corrompida
+	Crimson: Aldeia carmim
+	Hallow: Aldeia consagrada
+	Graveyard: Aldeia do cemitério
+	UndergroundJungle: Aldeia da selva subterrânea
+	UndergroundSnow: Aldeia gelada subterrânea
+	UndergroundCorruption: Aldeia corrompida subterrânea
+	UndergroundCrimson: Aldeia carmim subterrânea
+	UndergroundHallow: Aldeia consagrada subterrânea
+	GlowingMushroom: Aldeia de cogumelos brilhantes
+	Granite: Aldeia de granito
+	Marble: Aldeia de mármore
+	Underworld: Aldeia do submundo
+}
 
 Messages: {
 	HousingClaimedByBanner: Esta casa é reivindicada por um estandarte da aldeia e reservada aos aldeões.
 	BannerProtected: Este estandarte da aldeia está protegido. Carregue uma Marca do saqueador para derrubá-lo.
 	VillageHostileForest: "{0} provocou a aldeia da floresta! Seus habitantes agora são permanentemente hostis."
 	VillageHostileCave: "{0} provocou a aldeia subterrânea! Seus habitantes agora são permanentemente hostis."
+	VillageHostileGeneric: "{0} provocou {1}! Seus habitantes agora são permanentemente hostis."
+	VillagesAtWar: "{0} e {1} declararam guerra permanente entre si!"
+	VillageBecameTown: "{0} cresceu e tornou-se uma cidade fortificada!"
+	VillageRuined: "{0} caiu em ruínas."
+	RevengeDayScheduled: A Trombeta da vingança ecoa! O Dia da Vingança amanhecerá amanhã.
+	RevengeDayDawn: Amanhece o Dia da Vingança! Aldeias hostis marcham para a batalha!
+	RevengeDayEnded: Os estandartes se abaixam ao final do Dia da Vingança.
+	WarDeclarationNoResident: Aproxime-se de um aldeão para registrar ou entregar a Declaração de guerra.
+	WarDeclarationRecorded: Declaração de guerra registrada para {0}. Entregue a um aldeão de outra aldeia.
+	WarDeclarationSameVillage: Este aldeão já pertence à aldeia registrada. Entregue o pergaminho a outra aldeia.
 }
 
 Projectiles.ResidentArrow.DisplayName: Flecha de aldeão

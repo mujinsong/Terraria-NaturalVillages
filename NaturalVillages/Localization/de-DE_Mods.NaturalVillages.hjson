@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Dorfbewohner
+		Wild: Umherziehender Bewohner
 
 		Roles: {
 			Farmer: Bauer
@@ -22,15 +23,67 @@ Items: {
 			Wird ein Dorf provoziert, bleiben seine Bewohner dir gegenüber dauerhaft feindlich
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Rachehorn
+		Tooltip:
+			'''
+			Verbrauchbar
+			Setzt den nächsten Morgengrauen als Rachetag fest, an dem verfeindete Dörfer ausziehen
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Kriegserklärung
+		Tooltip:
+			'''
+			Nahe einem Dorfbewohner verwenden, um sein Dorf einzutragen, dann einem anderen Dorf übergeben
+			Wird bei Übergabe verbraucht
+			'''
+		RecordedTooltip: Eingetragenes Dorf: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Dorfbanner
+
+Biomes: {
+	Forest: Walddorf
+	Cave: Höhlendorf
+	Desert: Wüstendorf
+	Oasis: Oasendorf
+	Snow: Schneedorf
+	Jungle: Dschungeldorf
+	Ocean: Ozeandorf
+	Corruption: Verderbnisdorf
+	Crimson: Purpurdorf
+	Hallow: Heiliges Dorf
+	Graveyard: Friedhofsdorf
+	UndergroundJungle: Untergrund-Dschungeldorf
+	UndergroundSnow: Untergrund-Schneedorf
+	UndergroundCorruption: Untergrund-Verderbnisdorf
+	UndergroundCrimson: Untergrund-Purpurdorf
+	UndergroundHallow: Untergrund-Heiliges Dorf
+	GlowingMushroom: Leuchtpilzdorf
+	Granite: Granitdorf
+	Marble: Marmordorf
+	Underworld: Unterweltdorf
+}
 
 Messages: {
 	HousingClaimedByBanner: Dieses Haus ist durch ein Dorfbanner geschützt und nur für Dorfbewohner bestimmt.
 	BannerProtected: Dieses Dorfbanner ist geschützt. Trage ein Plündererzeichen, um es zu zerstören.
 	VillageHostileForest: "{0} hat das Walddorf provoziert! Seine Bewohner sind nun dauerhaft feindlich."
 	VillageHostileCave: "{0} hat das Höhlendorf provoziert! Seine Bewohner sind nun dauerhaft feindlich."
+	VillageHostileGeneric: "{0} hat {1} provoziert! Seine Bewohner sind nun dauerhaft feindlich."
+	VillagesAtWar: "{0} und {1} haben einander dauerhaft den Krieg erklärt!"
+	VillageBecameTown: "{0} ist zu einer befestigten Stadt herangewachsen!"
+	VillageRuined: "{0} ist in Trümmer gefallen."
+	RevengeDayScheduled: Das Rachehorn hallt über das Land! Morgen bricht der Rachetag an.
+	RevengeDayDawn: Der Rachetag bricht an! Verfeindete Dörfer ziehen in die Schlacht!
+	RevengeDayEnded: Die Banner senken sich, und der Rachetag endet.
+	WarDeclarationNoResident: Stehe nahe bei einem Dorfbewohner, um die Kriegserklärung einzutragen oder zu übergeben.
+	WarDeclarationRecorded: Kriegserklärung für {0} eingetragen. Überbringe sie einem anderen Dorf.
+	WarDeclarationSameVillage: Dieser Bewohner gehört bereits zum eingetragenen Dorf. Überbringe sie einem anderen Dorf.
 }
 
 Projectiles.ResidentArrow.DisplayName: Dorfbewohnerpfeil

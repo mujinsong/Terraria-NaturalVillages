@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Aldeano
+		Wild: Aldeano errante
 
 		Roles: {
 			Farmer: Granjero
@@ -22,15 +23,67 @@ Items: {
 			Provocar a una aldea vuelve a sus habitantes permanentemente hostiles hacia ti
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Cuerno de venganza
+		Tooltip:
+			'''
+			Consumible
+			Programa el próximo amanecer como el Día de la venganza para las aldeas hostiles
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Declaración de guerra
+		Tooltip:
+			'''
+			Úsala cerca de un aldeano para registrar su aldea y entrégala en otra aldea para desatar la guerra
+			Se consume al entregarla
+			'''
+		RecordedTooltip: Aldea registrada: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Estandarte de aldea
+
+Biomes: {
+	Forest: Aldea del bosque
+	Cave: Aldea subterránea
+	Desert: Aldea del desierto
+	Oasis: Aldea del oasis
+	Snow: Aldea nevada
+	Jungle: Aldea de la selva
+	Ocean: Aldea oceánica
+	Corruption: Aldea corrupta
+	Crimson: Aldea carmesí
+	Hallow: Aldea sagrada
+	Graveyard: Aldea del cementerio
+	UndergroundJungle: Aldea de la selva subterránea
+	UndergroundSnow: Aldea helada subterránea
+	UndergroundCorruption: Aldea corrupta subterránea
+	UndergroundCrimson: Aldea carmesí subterránea
+	UndergroundHallow: Aldea sagrada subterránea
+	GlowingMushroom: Aldea de champiñones brillantes
+	Granite: Aldea de granito
+	Marble: Aldea de mármol
+	Underworld: Aldea del inframundo
+}
 
 Messages: {
 	HousingClaimedByBanner: Esta casa está reclamada por un estandarte de aldea y reservada para los aldeanos.
 	BannerProtected: Este estandarte de aldea está protegido. Lleva una Marca de saqueador para derribarlo.
 	VillageHostileForest: "{0} ha provocado a la aldea del bosque! Sus habitantes son ahora permanentemente hostiles."
 	VillageHostileCave: "{0} ha provocado a la aldea subterránea! Sus habitantes son ahora permanentemente hostiles."
+	VillageHostileGeneric: "{0} ha provocado a {1}! Sus habitantes son ahora permanentemente hostiles."
+	VillagesAtWar: "{0} y {1} se han declarado una guerra permanente!"
+	VillageBecameTown: "{0} ha crecido hasta convertirse en una ciudad fortificada!"
+	VillageRuined: "{0} ha caído en ruinas."
+	RevengeDayScheduled: El Cuerno de venganza resuena! Mañana amanecerá el Día de la venganza.
+	RevengeDayDawn: Amanece el Día de la venganza! Las aldeas hostiles marchan a la batalla!
+	RevengeDayEnded: Los estandartes descienden al terminar el Día de la venganza.
+	WarDeclarationNoResident: Acércate a un aldeano para inscribir o entregar la Declaración de guerra.
+	WarDeclarationRecorded: Declaración de guerra inscrita para {0}. Entrégala a un aldeano de otra aldea.
+	WarDeclarationSameVillage: Este aldeano pertenece a la misma aldea inscrita. Entrégala a otra aldea.
 }
 
 Projectiles.ResidentArrow.DisplayName: Flecha de aldeano

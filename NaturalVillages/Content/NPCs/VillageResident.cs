@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using NaturalVillages.Common.Players;
 using NaturalVillages.Common.Systems;
 using NaturalVillages.Content.Projectiles;
 using Terraria;
 using Terraria.DataStructures;
+using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
@@ -18,6 +20,10 @@ public sealed class VillageResident : ModNPC
 	internal const int HitboxWidth = 18;
 	internal const int HitboxHeight = 38;
 	internal const int HunterExtraDepthTiles = 64;
+	private const int BaseLifeMax = 120;
+	private const int UpgradedLifeMax = 175;
+	private const int BaseDefense = 6;
+	private const int UpgradedDefense = 12;
 	private const int WalkingFrames = 3;
 	private const float MeleeReach = 24;
 	private const float AttackRange = 24 * 16;
@@ -30,11 +36,18 @@ public sealed class VillageResident : ModNPC
 
 	private int villageId;
 	private int householdId;
+	private VillageBiome residentStyle = VillageBiome.Forest;
+	private byte visualSeed;
+	private bool isTownUpgraded;
+	private bool isWild;
 	private ResidentRole role;
 	private Vector2? workTarget;
+	private Vector2? marchTarget;
 	private Rectangle territory;
 	private int attackTarget = -1;
 	private int attackPlayer = -1;
+	private int personalHostileVillageId;
+	private int lastAttackerVillageId;
 	private int targetSearchDelay;
 	private int attackDelay;
 	private int jumpDelay;
@@ -54,7 +67,13 @@ public sealed class VillageResident : ModNPC
 
 	internal int VillageId => villageId;
 	internal int HouseholdId => householdId;
+	internal VillageBiome ResidentStyle => residentStyle;
+	internal byte VisualSeed => visualSeed;
+	internal bool IsTownUpgraded => isTownUpgraded;
+	internal bool IsWild => isWild;
 	internal int AttackPlayer => attackPlayer;
+	internal int AttackTarget => attackTarget;
+	internal int PersonalHostileVillageId => personalHostileVillageId;
 
 	public override void SetStaticDefaults()
 	{
@@ -65,8 +84,8 @@ public sealed class VillageResident : ModNPC
 	{
 		NPC.width = HitboxWidth;
 		NPC.height = HitboxHeight;
-		NPC.lifeMax = 120;
-		NPC.defense = 6;
+		NPC.lifeMax = BaseLifeMax;
+		NPC.defense = BaseDefense;
 		NPC.friendly = true;
 		NPC.dontTakeDamage = false;
 		NPC.lavaImmune = true;
@@ -79,12 +98,32 @@ public sealed class VillageResident : ModNPC
 
 	public override bool CheckActive() => false;
 
-	public override bool CanBeHitByNPC(NPC attacker) => false;
+	public override bool CanBeHitByNPC(NPC attacker)
+	{
+		if (attacker.ModNPC is VillageResident other && other.villageId > 0 && villageId > 0
+			&& other.villageId != villageId
+			&& (VillageSystem.AreVillagesHostile(villageId, other.villageId)
+				|| other.personalHostileVillageId == villageId
+				|| personalHostileVillageId == other.villageId))
+		{
+			return true;
+		}
+
+		return false;
+	}
 
 	public override bool? CanBeHitByItem(Player player, Item item) => CanBeAttackedBy(player);
 
 	public override bool? CanBeHitByProjectile(Projectile projectile)
 	{
+		if (projectile.type == ModContent.ProjectileType<ResidentArrow>() && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
+		{
+			int shooterVillage = (int)projectile.ai[0];
+			return shooterVillage > 0 && villageId > 0 && shooterVillage != villageId
+				&& (VillageSystem.AreVillagesHostile(villageId, shooterVillage)
+					|| personalHostileVillageId == shooterVillage);
+		}
+
 		if (projectile.trap || projectile.hostile || projectile.npcProj
 			|| projectile.owner < 0 || projectile.owner >= Main.maxPlayers)
 		{
@@ -106,14 +145,38 @@ public sealed class VillageResident : ModNPC
 
 	public override void OnHitByProjectile(Projectile projectile, NPC.HitInfo hit, int damageDone)
 	{
-		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0
-			&& projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+		if (Main.netMode != NetmodeID.MultiplayerClient)
 		{
-			Player owner = Main.player[projectile.owner];
-			if (owner.active)
+			if (projectile.type == ModContent.ProjectileType<ResidentArrow>() && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
 			{
-				VillageSystem.MarkVillageHostileById(villageId, owner);
+				RecordCrossVillageHit((int)projectile.ai[0]);
 			}
+			else if (villageId > 0 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+			{
+				Player owner = Main.player[projectile.owner];
+				if (owner.active)
+				{
+					VillageSystem.MarkVillageHostileById(villageId, owner);
+				}
+			}
+		}
+
+		targetSearchDelay = 0;
+	}
+
+	internal void RecordCrossVillageHit(int attackerVillageId)
+	{
+		if (attackerVillageId <= 0 || attackerVillageId == villageId)
+		{
+			return;
+		}
+
+		lastAttackerVillageId = attackerVillageId;
+		// Non-lethal cross-village clash records personal hostility first; fatal blow escalates in OnKill.
+		if (personalHostileVillageId != attackerVillageId)
+		{
+			personalHostileVillageId = attackerVillageId;
+			NPC.netUpdate = true;
 		}
 
 		targetSearchDelay = 0;
@@ -121,7 +184,17 @@ public sealed class VillageResident : ModNPC
 
 	public override void OnKill()
 	{
-		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0 && householdId > 0)
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		if (villageId > 0 && lastAttackerVillageId > 0 && lastAttackerVillageId != villageId)
+		{
+			VillageSystem.MarkVillagesMutuallyHostile(villageId, lastAttackerVillageId);
+		}
+
+		if (villageId > 0 && householdId > 0)
 		{
 			VillageSystem.OnResidentKilled(villageId, householdId);
 		}
@@ -142,15 +215,65 @@ public sealed class VillageResident : ModNPC
 		return villageId > 0 && VillageSystem.IsHostileToPlayer(villageId, player);
 	}
 
-	public void SetIdentity(int newVillageId, int newHouseholdId)
+	public void SetIdentity(int newVillageId, int newHouseholdId) =>
+		SetIdentity(newVillageId, newHouseholdId, residentStyle, visualSeed, isTownUpgraded, isWildResident: false);
+
+	public void SetIdentity(int newVillageId, int newHouseholdId, VillageBiome newStyle, byte newSeed,
+		bool townUpgraded, bool isWildResident = false)
 	{
-		if (villageId != newVillageId || householdId != newHouseholdId)
+		bool changed = villageId != newVillageId || householdId != newHouseholdId
+			|| residentStyle != newStyle || visualSeed != newSeed
+			|| isTownUpgraded != townUpgraded || isWild != isWildResident;
+		if (!changed)
 		{
-			villageId = newVillageId;
-			householdId = newHouseholdId;
+			return;
+		}
+
+		villageId = newVillageId;
+		householdId = newHouseholdId;
+		residentStyle = newStyle;
+		visualSeed = newSeed;
+		isTownUpgraded = townUpgraded;
+		isWild = isWildResident;
+		ApplyGearStats();
+		NPC.netUpdate = true;
+	}
+
+	public void SetMarchTarget(Vector2? target)
+	{
+		if (marchTarget != target)
+		{
+			marchTarget = target;
 			NPC.netUpdate = true;
 		}
 	}
+
+	private void ApplyGearStats()
+	{
+		bool combatGear = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		VillageBiomeSpec spec = VillageBiomeCatalog.Get(residentStyle);
+		bool armorUpgraded = isTownUpgraded && combatGear && spec.HasUpgradedArmor;
+		int desiredMax = armorUpgraded ? UpgradedLifeMax : BaseLifeMax;
+		NPC.defense = armorUpgraded ? UpgradedDefense : BaseDefense;
+		if (NPC.lifeMax != desiredMax)
+		{
+			bool fullHp = NPC.life >= NPC.lifeMax;
+			NPC.lifeMax = desiredMax;
+			if (fullHp)
+			{
+				NPC.life = desiredMax;
+			}
+			else if (NPC.life > desiredMax)
+			{
+				NPC.life = desiredMax;
+			}
+		}
+	}
+
+	private bool HasUpgradedWeapon =>
+		isTownUpgraded
+		&& role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter
+		&& VillageBiomeCatalog.Get(residentStyle).HasUpgradedWeapon;
 
 	public void OnRepositioned()
 	{
@@ -171,6 +294,7 @@ public sealed class VillageResident : ModNPC
 			attackPlayer = -1;
 			targetSearchDelay = 0;
 			attackDelay = 0;
+			ApplyGearStats();
 			NPC.netUpdate = true;
 		}
 
@@ -193,14 +317,19 @@ public sealed class VillageResident : ModNPC
 	{
 		writer.Write(villageId);
 		writer.Write(householdId);
+		writer.Write((byte)residentStyle);
+		writer.Write(visualSeed);
+		writer.Write(isTownUpgraded);
+		writer.Write(isWild);
 		writer.Write((byte)role);
 		writer.Write(attackTarget);
 		writer.Write(attackPlayer);
+		writer.Write(personalHostileVillageId);
 		writer.Write(territory.X);
 		writer.Write(territory.Y);
 		writer.Write(territory.Width);
 		writer.Write(territory.Height);
-		Vector2? destination = (!workBlocked ? workTarget : null) ?? huntTarget;
+		Vector2? destination = marchTarget ?? (!workBlocked ? workTarget : null) ?? huntTarget;
 		writer.Write(destination.HasValue);
 		if (destination is Vector2 target)
 		{
@@ -213,11 +342,18 @@ public sealed class VillageResident : ModNPC
 	{
 		villageId = reader.ReadInt32();
 		householdId = reader.ReadInt32();
+		int styleVal = reader.ReadByte();
+		residentStyle = Enum.IsDefined((VillageBiome)styleVal) ? (VillageBiome)styleVal : VillageBiome.Forest;
+		visualSeed = reader.ReadByte();
+		isTownUpgraded = reader.ReadBoolean();
+		isWild = reader.ReadBoolean();
 		role = (ResidentRole)reader.ReadByte();
 		attackTarget = reader.ReadInt32();
 		attackPlayer = reader.ReadInt32();
+		personalHostileVillageId = reader.ReadInt32();
 		territory = new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
 		Vector2? receivedWork = reader.ReadBoolean() ? new Vector2(reader.ReadSingle(), reader.ReadSingle()) : null;
+		ApplyGearStats();
 		if (workTarget != receivedWork)
 		{
 			workTarget = receivedWork;
@@ -227,6 +363,12 @@ public sealed class VillageResident : ModNPC
 
 	public override void ModifyTypeName(ref string typeName)
 	{
+		if (isWild)
+		{
+			typeName = Language.GetTextValue($"Mods.{Mod.Name}.NPCs.{Name}.Wild");
+			return;
+		}
+
 		if (role != ResidentRole.Ordinary)
 		{
 			typeName = Language.GetTextValue($"Mods.{Mod.Name}.NPCs.{Name}.Roles.{role}");
@@ -235,7 +377,7 @@ public sealed class VillageResident : ModNPC
 
 	public override Color? GetAlpha(Color drawColor)
 	{
-		Color tint = role switch
+		Color roleTint = role switch
 		{
 			ResidentRole.Farmer => new Color(175, 255, 155),
 			ResidentRole.Miner => new Color(148, 206, 255),
@@ -246,10 +388,71 @@ public sealed class VillageResident : ModNPC
 			_ => Color.White,
 		};
 
-		return tint == Color.White ? null : new Color(
-			(byte)(drawColor.R * tint.R / 255), (byte)(drawColor.G * tint.G / 255),
-			(byte)(drawColor.B * tint.B / 255), drawColor.A);
+		Color biomeTint = VillageBiomeCatalog.Get(residentStyle).OutfitTint;
+		Color combined = new(
+			(byte)(roleTint.R * biomeTint.R / 255),
+			(byte)(roleTint.G * biomeTint.G / 255),
+			(byte)(roleTint.B * biomeTint.B / 255),
+			255);
+
+		return new Color(
+			(byte)(drawColor.R * combined.R / 255),
+			(byte)(drawColor.G * combined.G / 255),
+			(byte)(drawColor.B * combined.B / 255),
+			drawColor.A);
 	}
+
+	public override void PostDraw(SpriteBatch spriteBatch, Vector2 screenPos, Color drawColor)
+	{
+		if (Main.dedServ)
+		{
+			return;
+		}
+
+		VillageBiomeSpec spec = VillageBiomeCatalog.Get(residentStyle);
+		Texture2D pixel = TextureAssets.MagicPixel.Value;
+		Vector2 drawPos = NPC.position - screenPos;
+
+		// Subtle per-resident hat/headband and scarf accents varied by visualSeed.
+		int hatStyle = visualSeed % 3;
+		Color hatColor = MultiplyColor(ShiftHue(spec.HatColor, visualSeed), drawColor);
+		if (hatStyle != 2)
+		{
+			int hatHeight = hatStyle == 0 ? 4 : 2;
+			int hatWidth = hatStyle == 0 ? NPC.width + 2 : NPC.width;
+			Rectangle hatRect = new((int)drawPos.X - (hatWidth - NPC.width) / 2, (int)drawPos.Y - 2, hatWidth, hatHeight);
+			spriteBatch.Draw(pixel, hatRect, hatColor);
+		}
+
+		if ((visualSeed & 1) == 0 || role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter)
+		{
+			Color scarfColor = MultiplyColor(spec.ScarfColor, drawColor);
+			Rectangle scarfRect = new((int)drawPos.X + 2, (int)drawPos.Y + 12, NPC.width - 4, 3);
+			spriteBatch.Draw(pixel, scarfRect, scarfColor);
+		}
+
+		// Show gilded shoulder badge when Town upgraded armor is active.
+		if (isTownUpgraded && spec.HasUpgradedArmor
+			&& role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter)
+		{
+			Color crestColor = MultiplyColor(new Color(255, 224, 112), drawColor);
+			Rectangle crestRect = new((int)drawPos.X + 1, (int)drawPos.Y + 15, 4, 4);
+			spriteBatch.Draw(pixel, crestRect, crestColor);
+		}
+	}
+
+	private static Color ShiftHue(Color baseColor, byte seed)
+	{
+		int delta = ((seed >> 2) % 5 - 2) * 14;
+		return new Color(
+			Math.Clamp(baseColor.R + delta, 20, 255),
+			Math.Clamp(baseColor.G - delta / 2, 20, 255),
+			Math.Clamp(baseColor.B + delta / 2, 20, 255),
+			baseColor.A);
+	}
+
+	private static Color MultiplyColor(Color a, Color b) =>
+		new((byte)(a.R * b.R / 255), (byte)(a.G * b.G / 255), (byte)(a.B * b.B / 255), b.A);
 
 	public override void AI()
 	{
@@ -268,16 +471,28 @@ public sealed class VillageResident : ModNPC
 			jumpDelay--;
 		}
 
+		if (isWild)
+		{
+			UpdateWildMovement();
+			return;
+		}
+
+		bool revengeDay = VillageSystem.IsRevengeDayActive;
 		if (Main.netMode != NetmodeID.MultiplayerClient)
 		{
-			UpdateHunt();
+			UpdateHunt(revengeDay);
 		}
 
 		if (Main.netMode != NetmodeID.MultiplayerClient && --targetSearchDelay <= 0)
 		{
 			targetSearchDelay = 12;
 			int playerTarget = FindHostilePlayer();
-			int npcTarget = playerTarget >= 0 ? -1 : FindAttackTarget();
+			int npcTarget = playerTarget >= 0 ? -1 : FindHostileResident(revengeDay);
+			if (playerTarget < 0 && npcTarget < 0)
+			{
+				npcTarget = FindAttackTarget(revengeDay);
+			}
+
 			if (attackPlayer != playerTarget || attackTarget != npcTarget)
 			{
 				attackPlayer = playerTarget;
@@ -294,24 +509,40 @@ public sealed class VillageResident : ModNPC
 			return;
 		}
 
-		bool canFight = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier
-			|| (role == ResidentRole.Hunter && Main.dayTime);
-		if (canFight && attackTarget >= 0 && attackTarget < Main.maxNPCs
-			&& Main.npc[attackTarget] is { active: true } enemy && IsHostileTarget(enemy, NPC))
+		if (attackTarget >= 0 && attackTarget < Main.maxNPCs && Main.npc[attackTarget] is { active: true } enemy)
 		{
-			Fight(enemy);
+			if (IsHostileVillageResident(enemy))
+			{
+				FightHostileResident(enemy);
+				return;
+			}
+
+			bool canFightMonster = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier
+				|| (role == ResidentRole.Hunter && (Main.dayTime || revengeDay));
+			if (canFightMonster && IsHostileTarget(enemy, NPC))
+			{
+				Fight(enemy, revengeDay);
+				return;
+			}
+		}
+
+		// During Revenge Day, marching soldiers advance toward enemy village / mid-route clash point.
+		if (revengeDay && marchTarget is Vector2 expeditionPoint
+			&& role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier)
+		{
+			WalkTowards(expeditionPoint, 1.7f);
 			return;
 		}
 
 		UpdateWorkProgress();
 		Vector2? destination = (!workBlocked ? workTarget : null) ?? huntTarget;
-		if (destination is Vector2 targetPoint && (role != ResidentRole.Hunter || Main.dayTime))
+		if (destination is Vector2 targetPoint && (role != ResidentRole.Hunter || (Main.dayTime && !revengeDay)))
 		{
 			WalkTowards(targetPoint, 1.35f);
 			return;
 		}
 
-		if (NPC.ai[3] != 0 || (role == ResidentRole.Hunter && Main.dayTime && !IsWithinTerritory(NPC.Center)))
+		if (NPC.ai[3] != 0 || (role == ResidentRole.Hunter && Main.dayTime && !revengeDay && !IsWithinTerritory(NPC.Center)))
 		{
 			NPC.velocity.X = 0;
 			return;
@@ -320,9 +551,21 @@ public sealed class VillageResident : ModNPC
 		Patrol();
 	}
 
-	private void UpdateHunt()
+	private void UpdateWildMovement()
 	{
-		if (role != ResidentRole.Hunter || !Main.dayTime || NPC.ai[3] != 0 || workTarget.HasValue)
+		if (workTarget is Vector2 target)
+		{
+			WalkTowards(target, 1.15f);
+			return;
+		}
+
+		Patrol();
+	}
+
+	private void UpdateHunt(bool revengeDay)
+	{
+		// On Revenge Day, Hunters stay behind to guard the home village.
+		if (revengeDay || role != ResidentRole.Hunter || !Main.dayTime || NPC.ai[3] != 0 || workTarget.HasValue)
 		{
 			if (huntPlanned)
 			{
@@ -335,7 +578,6 @@ public sealed class VillageResident : ModNPC
 		if (!huntPlanned)
 		{
 			huntPlanned = true;
-			// Try the nearest border first. A house or impassable terrain can block that side.
 			int direction = NPC.Center.X - territory.Left <= territory.Right - NPC.Center.X ? -1 : 1;
 			if (!PlanHunt(direction))
 			{
@@ -343,7 +585,6 @@ public sealed class VillageResident : ModNPC
 			}
 		}
 
-		// Pausing to take a shot does not mean the route is blocked.
 		if (attackPlayer >= 0 || attackTarget >= 0 || huntRoute is null || huntTarget is not Vector2 waypoint)
 		{
 			return;
@@ -368,7 +609,6 @@ public sealed class VillageResident : ModNPC
 		}
 		else if (++huntStallTicks >= HuntStallLimit)
 		{
-			// Terrain can change after the route was planned. Try one return route and then wait.
 			if (huntRetryCount++ > 0 || !PlanHunt(-huntDirection))
 			{
 				huntRoute = null;
@@ -515,6 +755,56 @@ public sealed class VillageResident : ModNPC
 		enemy.CanBeChasedBy(attacker) && !enemy.CountsAsACritter
 		&& (enemy.type < NPCID.None || enemy.type >= NPCID.Sets.CountsAsCritter.Length || !NPCID.Sets.CountsAsCritter[enemy.type]);
 
+	private bool IsHostileVillageResident(NPC candidate)
+	{
+		if (villageId <= 0 || candidate.ModNPC is not VillageResident other
+			|| other.villageId <= 0 || other.villageId == villageId || other.isWild)
+		{
+			return false;
+		}
+
+		return VillageSystem.AreVillagesHostile(villageId, other.villageId)
+			|| personalHostileVillageId == other.villageId;
+	}
+
+	private int FindHostileResident(bool revengeDay)
+	{
+		if (villageId <= 0)
+		{
+			return -1;
+		}
+
+		bool combatRole = role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		float maxRange = combatRole ? AttackRange : CounterattackRange;
+		float closest = maxRange * maxRange;
+		int target = -1;
+		foreach (NPC other in Main.ActiveNPCs)
+		{
+			if (!IsHostileVillageResident(other))
+			{
+				continue;
+			}
+
+			// Normally guards only attack enemy villagers entering their village alert range;
+			// during Revenge Day, marching armies also clash anywhere on the road.
+			if (!revengeDay && !IsWithinTerritory(other.Center) && personalHostileVillageId <= 0)
+			{
+				continue;
+			}
+
+			float distance = HitboxDistanceSquared(NPC.Hitbox, other.Hitbox);
+			bool inSight = (!ranged && NPC.Hitbox.Intersects(other.Hitbox)) || HasSight(other);
+			if (distance < closest && inSight)
+			{
+				closest = distance;
+				target = other.whoAmI;
+			}
+		}
+
+		return target;
+	}
+
 	private int FindHostilePlayer()
 	{
 		if (villageId <= 0)
@@ -546,10 +836,14 @@ public sealed class VillageResident : ModNPC
 		return target;
 	}
 
-	private int FindAttackTarget()
+	private int FindAttackTarget(bool revengeDay)
 	{
-		if (role is not (ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter)
-			|| (role == ResidentRole.Hunter && (!Main.dayTime || IsWithinTerritory(NPC.Center))))
+		if (role is not (ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier or ResidentRole.Hunter))
+		{
+			return -1;
+		}
+
+		if (role == ResidentRole.Hunter && !revengeDay && (!Main.dayTime || IsWithinTerritory(NPC.Center)))
 		{
 			return -1;
 		}
@@ -564,7 +858,9 @@ public sealed class VillageResident : ModNPC
 			}
 
 			bool inside = IsWithinTerritory(enemy.Center);
-			if (inside == (role == ResidentRole.Hunter))
+			// On Revenge Day Hunters stay home defending village territory; normally Hunters only fight outside.
+			bool wantsInside = role != ResidentRole.Hunter || revengeDay;
+			if (inside != wantsInside)
 			{
 				continue;
 			}
@@ -586,6 +882,43 @@ public sealed class VillageResident : ModNPC
 
 	private bool HasSight(Entity target) =>
 		Collision.CanHit(NPC.position, NPC.width, NPC.height, target.position, target.width, target.height);
+
+	private static float HitboxDistanceSquared(Rectangle a, Rectangle b)
+	{
+		float dx = MathF.Max(0f, MathF.Max(a.Left - b.Right, b.Left - a.Right));
+		float dy = MathF.Max(0f, MathF.Max(a.Top - b.Bottom, b.Top - a.Bottom));
+		return dx * dx + dy * dy;
+	}
+
+	private void FireRangedVolley(Vector2 aim, int damage, float mode)
+	{
+		if (aim.LengthSquared() <= 0.01f)
+		{
+			return;
+		}
+
+		RangedWeaponStyle style = VillageBiomeCatalog.Get(residentStyle).RangedWeapon;
+		float speed = style switch
+		{
+			RangedWeaponStyle.Firearm => 11.5f,
+			RangedWeaponStyle.Crossbow => 10f,
+			_ => 8.5f,
+		};
+		Vector2 baseVel = Vector2.Normalize(aim) * speed;
+		int arrowType = ModContent.ProjectileType<ResidentArrow>();
+		if (style == RangedWeaponStyle.Firearm && HasUpgradedWeapon)
+		{
+			// Upgraded shotgun/musket fires a crisp 2-pellet spread.
+			Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(-0.07f),
+				arrowType, Math.Max(1, damage - 2), 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
+			Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(0.07f),
+				arrowType, Math.Max(1, damage - 2), 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
+			return;
+		}
+
+		Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel,
+			arrowType, damage, 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
+	}
 
 	private void FightPlayer(Player target)
 	{
@@ -614,6 +947,7 @@ public sealed class VillageResident : ModNPC
 			return;
 		}
 
+		bool upgraded = HasUpgradedWeapon;
 		if (ranged)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -621,35 +955,67 @@ public sealed class VillageResident : ModNPC
 				return;
 			}
 
-			attackDelay = 48;
-			Vector2 aim = target.Center - NPC.Center;
-			if (aim.LengthSquared() > 0.01f)
+			attackDelay = upgraded ? 38 : 48;
+			int damage = (role == ResidentRole.RangedSoldier ? 12 : 10) + (upgraded ? 4 : 0);
+			FireRangedVolley(target.Center - NPC.Center, damage, ResidentArrow.ModeHostilePlayer);
+			return;
+		}
+
+		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 35) : 48;
+		if (Main.netMode == NetmodeID.SinglePlayer || target.whoAmI == Main.myPlayer)
+		{
+			int damage = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 22) : 14;
+			target.Hurt(PlayerDeathReason.ByNPC(NPC.whoAmI), damage, direction);
+		}
+	}
+
+	private void FightHostileResident(NPC enemy)
+	{
+		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
+		float reach = ranged ? AttackRange : MeleeReach;
+		bool inSight = (!ranged && NPC.Hitbox.Intersects(enemy.Hitbox)) || HasSight(enemy);
+		if (HitboxDistanceSquared(NPC.Hitbox, enemy.Hitbox) > reach * reach || !inSight)
+		{
+			if (!ranged)
 			{
-				int damage = role == ResidentRole.RangedSoldier ? 12 : 10;
-				Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, Vector2.Normalize(aim) * 8.5f,
-					ModContent.ProjectileType<ResidentArrow>(), damage, 1.5f, Main.myPlayer,
-					ai0: villageId, ai1: 1f);
+				WalkTowards(enemy.Bottom, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
+			}
+			else
+			{
+				NPC.velocity.X = 0;
 			}
 
 			return;
 		}
 
-		attackDelay = role == ResidentRole.MeleeSoldier ? 35 : 48;
-		if (Main.netMode == NetmodeID.SinglePlayer || target.whoAmI == Main.myPlayer)
+		int direction = enemy.Center.X >= NPC.Center.X ? 1 : -1;
+		Face(direction);
+		NPC.velocity.X = 0;
+		if (attackDelay > 0 || Main.netMode == NetmodeID.MultiplayerClient)
 		{
-			int damage = role == ResidentRole.MeleeSoldier ? 22 : 14;
-			target.Hurt(PlayerDeathReason.ByNPC(NPC.whoAmI), damage, direction);
+			return;
 		}
+
+		bool upgraded = HasUpgradedWeapon;
+		if (ranged)
+		{
+			attackDelay = upgraded ? 38 : 48;
+			int damage = (role == ResidentRole.RangedSoldier ? 15 : 13) + (upgraded ? 5 : 0);
+			FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeHostileVillage);
+			return;
+		}
+
+		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 35) : 48;
+		int meleeDamage = role == ResidentRole.MeleeSoldier ? (upgraded ? 24 : 18) : 12;
+		if (enemy.ModNPC is VillageResident victim)
+		{
+			victim.RecordCrossVillageHit(villageId);
+		}
+
+		enemy.SimpleStrikeNPC(meleeDamage, direction, knockBack: 2f, noPlayerInteraction: true);
 	}
 
-	private static float HitboxDistanceSquared(Rectangle a, Rectangle b)
-	{
-		float dx = MathF.Max(0f, MathF.Max(a.Left - b.Right, b.Left - a.Right));
-		float dy = MathF.Max(0f, MathF.Max(a.Top - b.Bottom, b.Top - a.Bottom));
-		return dx * dx + dy * dy;
-	}
-
-	private void Fight(NPC enemy)
+	private void Fight(NPC enemy, bool revengeDay)
 	{
 		bool melee = role == ResidentRole.MeleeSoldier;
 		float reach = melee ? MeleeReach : AttackRange;
@@ -671,25 +1037,23 @@ public sealed class VillageResident : ModNPC
 		int direction = enemy.Center.X >= NPC.Center.X ? 1 : -1;
 		Face(direction);
 		NPC.velocity.X = 0;
+		bool wantsInside = role != ResidentRole.Hunter || revengeDay;
 		if (attackDelay > 0 || Main.netMode == NetmodeID.MultiplayerClient
-			|| IsWithinTerritory(enemy.Center) == (role == ResidentRole.Hunter))
+			|| IsWithinTerritory(enemy.Center) != wantsInside)
 		{
 			return;
 		}
 
-		attackDelay = melee ? 35 : 50;
+		bool upgraded = HasUpgradedWeapon;
+		attackDelay = melee ? (upgraded ? 28 : 35) : (upgraded ? 40 : 50);
 		if (melee)
 		{
-			enemy.SimpleStrikeNPC(16, direction, knockBack: 2f, noPlayerInteraction: true);
+			enemy.SimpleStrikeNPC(upgraded ? 24 : 16, direction, knockBack: 2f, noPlayerInteraction: true);
 			return;
 		}
 
-		Vector2 aim = enemy.Center - NPC.Center;
-		if (aim.LengthSquared() > 0.01f)
-		{
-			Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, Vector2.Normalize(aim) * 8f,
-				ModContent.ProjectileType<ResidentArrow>(), role == ResidentRole.Hunter ? 11 : 13, 1f, Main.myPlayer);
-		}
+		int damage = (role == ResidentRole.Hunter ? 11 : 13) + (upgraded ? 5 : 0);
+		FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeMonster);
 	}
 
 	private void WalkTowards(Vector2 feet, float speed)

@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: Mieszkaniec wioski
+		Wild: Wędrowny mieszkaniec
 
 		Roles: {
 			Farmer: Rolnik
@@ -22,15 +23,67 @@ Items: {
 			Sprowokowanie wioski sprawia, że jej mieszkańcy stają się wobec ciebie na stałe wrodzy
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: Róg zemsty
+		Tooltip:
+			'''
+			Przedmiot jednorazowy
+			Wyznacza następny świt jako Dzień Zemsty, kiedy wrogie wioski wyruszają na wojnę
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: Wypowiedzenie wojny
+		Tooltip:
+			'''
+			Użyj przy mieszkańcu pierwszej wioski, a następnie dostarcz drugiej wiosce, by wywołać wojnę
+			Zużywa się po dostarczeniu
+			'''
+		RecordedTooltip: Zapisana wioska: {0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: Sztandar wioski
+
+Biomes: {
+	Forest: Leśna wioska
+	Cave: Podziemna wioska
+	Desert: Pustynna wioska
+	Oasis: Wioska w oazie
+	Snow: Śnieżna wioska
+	Jungle: Wioska dżungli
+	Ocean: Oceaniczna wioska
+	Corruption: Wioska Zepsucia
+	Crimson: Wioska Szkarłatu
+	Hallow: Wioska Bajkowa
+	Graveyard: Cmentarna wioska
+	UndergroundJungle: Podziemna wioska dżungli
+	UndergroundSnow: Podziemna śnieżna wioska
+	UndergroundCorruption: Podziemna wioska Zepsucia
+	UndergroundCrimson: Podziemna wioska Szkarłatu
+	UndergroundHallow: Podziemna wioska Bajkowa
+	GlowingMushroom: Wioska lśniących grzybów
+	Granite: Granitowa wioska
+	Marble: Marmurowa wioska
+	Underworld: Wioska Piekła
+}
 
 Messages: {
 	HousingClaimedByBanner: Ten dom jest oznaczony sztandarem wioski i zarezerwowany wyłącznie dla mieszkańców.
 	BannerProtected: Ten sztandar wioski jest chroniony. Zabierz Znak najeźdźcy, aby go zniszczyć.
 	VillageHostileForest: "{0} sprowokował leśną wioskę! Jej mieszkańcy są teraz na stałe wrodzy."
 	VillageHostileCave: "{0} sprowokował podziemną wioskę! Jej mieszkańcy są teraz na stałe wrodzy."
+	VillageHostileGeneric: "{0} sprowokował {1}! Jej mieszkańcy są teraz na stałe wrodzy."
+	VillagesAtWar: "{0} i {1} wypowiedziały sobie wieczną wojnę!"
+	VillageBecameTown: "{0} rozrosła się w ufortyfikowane miasto!"
+	VillageRuined: "{0} obróciła się w ruiny."
+	RevengeDayScheduled: Dźwięk Rogu zemsty niesie się po krainie! Jutro o świcie nadejdzie Dzień Zemsty.
+	RevengeDayDawn: Nadchodzi świt Dnia Zemsty! Wrogie wioski wyruszają do boju!
+	RevengeDayEnded: Sztandary opadają — Dzień Zemsty dobiegł końca.
+	WarDeclarationNoResident: Podejdź do mieszkańca wioski, aby zapisać lub dostarczyć Wypowiedzenie wojny.
+	WarDeclarationRecorded: Zapisano Wypowiedzenie wojny dla {0}. Dostarcz je mieszkańcowi innej wioski.
+	WarDeclarationSameVillage: Ten mieszkaniec należy już do zapisanej wioski. Dostarcz zwój innej wiosce.
 }
 
 Projectiles.ResidentArrow.DisplayName: Strzała mieszkańca

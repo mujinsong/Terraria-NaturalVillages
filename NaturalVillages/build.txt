@@ -1,6 +1,6 @@
 displayName = Natural Villages
 author = mujinsong
-version = 0.2.2
+version = 0.3.0
 homepage = https://github.com/mujinsong/Terraria-NaturalVillages
 includeSource = true
 buildIgnore = bin/*, obj/*, icon_workshop.png

@@ -1,6 +1,7 @@
 NPCs: {
 	VillageResident: {
 		DisplayName: 普通居民
+		Wild: 流浪居民
 
 		Roles: {
 			Farmer: 农夫
@@ -22,15 +23,67 @@ Items: {
 			激怒村落后，该村落的居民将对你永久敌对
 			'''
 	}
+
+	RevengeHorn: {
+		DisplayName: 复仇号角
+		Tooltip:
+			'''
+			一次性消耗品
+			吹响后将下一个游戏日黎明定为复仇日，已有敌对关系的村落将出征交战
+			'''
+	}
+
+	WarDeclaration: {
+		DisplayName: 战书
+		Tooltip:
+			'''
+			靠近第一座村落的居民使用以记录该村，再靠近另一座村落的居民交付，使两村互相永久敌对
+			成功交付后消耗
+			'''
+		RecordedTooltip: 已记录村落：{0}
+	}
 }
 
 Tiles.VillageBanner.MapEntry: 部落旗
+
+Biomes: {
+	Forest: 森林村落
+	Cave: 洞穴村落
+	Desert: 沙漠村落
+	Oasis: 绿洲村落
+	Snow: 雪原村落
+	Jungle: 丛林村落
+	Ocean: 海洋村落
+	Corruption: 腐化村落
+	Crimson: 猩红村落
+	Hallow: 神圣村落
+	Graveyard: 墓地村落
+	UndergroundJungle: 地下丛林村落
+	UndergroundSnow: 地下雪原村落
+	UndergroundCorruption: 地下腐化村落
+	UndergroundCrimson: 地下猩红村落
+	UndergroundHallow: 地下神圣村落
+	GlowingMushroom: 发光蘑菇村落
+	Granite: 花岗岩村落
+	Marble: 大理石村落
+	Underworld: 地狱村落
+}
 
 Messages: {
 	HousingClaimedByBanner: 该房屋已挂上部落旗，仅限村落居民居住。
 	BannerProtected: 这面部落旗受到保护，背包携带「掠村令」才能拆除。
 	VillageHostileForest: "{0} 激怒了森林村落！该村落的居民今后将对其永久敌对。"
 	VillageHostileCave: "{0} 激怒了洞穴村落！该村落的居民今后将对其永久敌对。"
+	VillageHostileGeneric: "{0} 激怒了 {1}！该村落的居民今后将对其永久敌对。"
+	VillagesAtWar: "{0} 与 {1} 正式结仇，双方进入永久敌对状态！"
+	VillageBecameTown: "{0} 已晋升为城镇，开始修建城防要塞！"
+	VillageRuined: "{0} 已彻底覆灭，沦为废弃遗迹。"
+	RevengeDayScheduled: 复仇号角响彻大地！下一个黎明将迎来复仇日。
+	RevengeDayDawn: 复仇日黎明降临！互相敌对的村落已整军出征！
+	RevengeDayEnded: 战旗渐落，复仇日宣告结束。
+	WarDeclarationNoResident: 请靠近一名村落居民以记录或交付战书。
+	WarDeclarationRecorded: 已在战书上记录「{0}」，请将其交付给另一座村落的居民。
+	WarDeclarationSameVillage: 该居民属于已记录的同一村落，请交付给另一座村落的居民。
 }
 
 Projectiles.ResidentArrow.DisplayName: 居民箭

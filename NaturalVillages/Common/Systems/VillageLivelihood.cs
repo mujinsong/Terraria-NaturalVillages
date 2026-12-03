@@ -20,12 +20,16 @@ internal static class VillageLivelihood
 	private const string LegacyOutputChestName = "村民产出";
 	private const string OutputChestKey = "Mods.NaturalVillages.Containers.OutputChest";
 
-	// Keep the array order stable because the index is persisted under "Herb" in world saves.
+	// Keep indices 0..2 stable because existing saves persist "Herb" indices.
 	private static readonly (int PlaceStyle, int Harvest)[] Herbs =
 	[
 		(0, ItemID.Daybloom),
 		(2, ItemID.Blinkroot),
-		(1, ItemID.Moonglow)
+		(1, ItemID.Moonglow),
+		(3, ItemID.Waterleaf),
+		(6, ItemID.Shiverthorn),
+		(4, ItemID.Deathweed),
+		(5, ItemID.Fireblossom),
 	];
 	private static readonly int[] Steps = [0, 1, -1, 2, -2, 3];
 
@@ -34,6 +38,10 @@ internal static class VillageLivelihood
 		TryWork(role, house, underground, territory, reservedPlots, state, out _);
 
 	internal static Vector2? TryWork(ResidentRole role, Point house, bool underground, Rectangle territory,
+		IReadOnlyList<Rectangle> reservedPlots, TagCompound state, out bool completed) =>
+		TryWork(role, house, underground ? VillageBiome.Cave : VillageBiome.Forest, territory, reservedPlots, state, out completed);
+
+	internal static Vector2? TryWork(ResidentRole role, Point house, VillageBiome biome, Rectangle territory,
 		IReadOnlyList<Rectangle> reservedPlots, TagCompound state, out bool completed)
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -42,13 +50,35 @@ internal static class VillageLivelihood
 			return null;
 		}
 
+		bool underground = VillageBiomeCatalog.IsUndergroundLayer(biome);
 		return role switch
 		{
-			ResidentRole.Farmer => TendCrop(house, state, out completed),
+			ResidentRole.Farmer => TendCrop(house, biome, reservedPlots, state, out completed),
 			ResidentRole.Miner when underground => Mine(house, territory, reservedPlots, state, out completed),
 			ResidentRole.Rancher => TendCages(house, underground, territory, reservedPlots, state, out completed),
+			ResidentRole.Hunter => TryHunterDeposit(house, biome, state, out completed),
 			_ => CompleteWithoutTarget(out completed),
 		};
+	}
+
+	internal static Vector2? TryHunterDeposit(Point house, VillageBiome huntingBiome, TagCompound state, out bool completed)
+	{
+		completed = false;
+		int[] lootPool = VillageBiomeCatalog.Get(huntingBiome).HunterLoot;
+		if (lootPool.Length == 0)
+		{
+			completed = true;
+			return null;
+		}
+
+		int itemType = lootPool[Main.rand.Next(lootPool.Length)];
+		if (TryDepositItem(house, state, itemType))
+		{
+			completed = true;
+			return Feet(house.X + 2, house.Y + ForestHouse.Home.Y);
+		}
+
+		return null;
 	}
 
 	private static Vector2? CompleteWithoutTarget(out bool completed)
@@ -57,9 +87,17 @@ internal static class VillageLivelihood
 		return null;
 	}
 
-	private static Vector2? TendCrop(Point house, TagCompound state, out bool completed)
+	private static Vector2? TendCrop(Point house, VillageBiome biome, IReadOnlyList<Rectangle> reservedPlots,
+		TagCompound state, out bool completed)
 	{
 		completed = false;
+		// Check whether an outdoor Pumpkin patch is active or should be started (on surface grassy soil).
+		if (!VillageBiomeCatalog.IsUndergroundLayer(biome) && TryTendPumpkin(house, reservedPlots, state, out Vector2? pumpkinSpot, out bool pumpkinDone))
+		{
+			completed = pumpkinDone;
+			return pumpkinSpot;
+		}
+
 		Point pot = new(house.X + ForestHouse.Width - 2, house.Y + ForestHouse.Home.Y - 1);
 		Tile potTile = Main.tile[pot.X, pot.Y];
 		if (!potTile.HasTile && CanPlaceAt(pot.X, pot.Y, allowHouseWall: true) && !PlayerIn(new Rectangle(pot.X, pot.Y, 1, 1)))
@@ -87,7 +125,8 @@ internal static class VillageLivelihood
 
 		if (!crop.HasTile && CanPlaceAt(pot.X, cropY, allowHouseWall: true))
 		{
-			int herb = Main.rand.Next(Herbs.Length);
+			int preferred = VillageBiomeCatalog.Get(biome).PreferredHerbIndex;
+			int herb = Main.rand.NextBool() ? preferred : Main.rand.Next(3);
 			int style = Herbs[herb].PlaceStyle;
 			WorldGen.PlaceAlch(pot.X, cropY, style);
 			if (IsOwnCrop(crop, style))
@@ -125,6 +164,150 @@ internal static class VillageLivelihood
 		}
 
 		return Feet(pot.X - 2, pot.Y + 1);
+	}
+
+	private static bool TryTendPumpkin(Point house, IReadOnlyList<Rectangle> reservedPlots, TagCompound state,
+		out Vector2? workPoint, out bool completed)
+	{
+		workPoint = null;
+		completed = false;
+
+		if (state.ContainsKey("PumpkinX") && state.ContainsKey("PumpkinY"))
+		{
+			int px = state.GetInt("PumpkinX");
+			int py = state.GetInt("PumpkinY");
+			int stage = state.GetInt("PumpkinStage");
+			Rectangle patch = new(px, py - 1, 2, 2);
+			if (!WorldGen.InWorld(px, py, 6) || !HasTiles(patch, TileID.Pumpkins))
+			{
+				state.Remove("PumpkinX");
+				state.Remove("PumpkinY");
+				state.Remove("PumpkinStage");
+				return false;
+			}
+
+			if (stage < 1)
+			{
+				state["PumpkinStage"] = 1;
+				completed = true;
+				workPoint = Feet(px, py + 1);
+				return true;
+			}
+
+			if (TryDepositItem(house, state, ItemID.Pumpkin))
+			{
+				WorldGen.KillTile(px, py, noItem: true);
+				SyncTiles(patch);
+				state.Remove("PumpkinX");
+				state.Remove("PumpkinY");
+				state.Remove("PumpkinStage");
+				completed = true;
+				workPoint = Feet(px, py + 1);
+				return true;
+			}
+
+			return false;
+		}
+
+		// Once indoor ClayPot exists and no herb is active, 35% chance to plant a Pumpkin patch outside if grass is available.
+		if (!state.GetBool("PotPlaced") || state.ContainsKey("Herb") || !Main.rand.NextBool(3))
+		{
+			return false;
+		}
+
+		int floor = house.Y + ForestHouse.Home.Y;
+		for (int dx = -8; dx <= ForestHouse.Width + 6; dx++)
+		{
+			if (dx >= -ForestHouse.WorkAreaWidth && dx < ForestHouse.Width)
+			{
+				continue;
+			}
+
+			int x = house.X + dx;
+			for (int y = floor - 2; y <= floor + 4; y++)
+			{
+				Rectangle patch = new(x, y - 1, 2, 2);
+				if (!WorldGen.InWorld(x, y, 8) || IntersectsPlot(patch, reservedPlots)
+					|| PlayerIn(patch)
+					|| !IsGrassSoil(x, y + 1) || !IsGrassSoil(x + 1, y + 1)
+					|| !HasClearSpace(patch, allowHouseWall: false, allowWildGrowth: true))
+				{
+					continue;
+				}
+
+				for (int tx = x; tx <= x + 1; tx++)
+				{
+					Tile plant = Main.tile[tx, y];
+					if (ForestHouse.IsWildGrowth(tx, y, plant))
+					{
+						WorldGen.KillTile(tx, y, noItem: true);
+					}
+				}
+
+				if (WorldGen.PlaceObject(x, y, TileID.Pumpkins, mute: true) && HasTiles(patch, TileID.Pumpkins))
+				{
+					SyncTiles(patch);
+					state["PumpkinX"] = x;
+					state["PumpkinY"] = y;
+					state["PumpkinStage"] = 0;
+					completed = true;
+					workPoint = Feet(x, y + 1);
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private static bool IsGrassSoil(int x, int y)
+	{
+		Tile tile = Main.tile[x, y];
+		return tile.HasUnactuatedTile && tile.TileType is TileID.Grass or TileID.HallowedGrass or TileID.GolfGrass
+			&& !tile.IsHalfBlock && tile.Slope == SlopeType.Solid;
+	}
+
+	private static bool TryDepositItem(Point house, TagCompound state, int itemType)
+	{
+		int index = GetOutputChest(house, state);
+		if (index < 0 || Chest.UsingChest(index) >= 0)
+		{
+			return false;
+		}
+
+		Item? target = null;
+		Item? empty = null;
+		foreach (Item item in Main.chest[index].item)
+		{
+			if (!item.IsAir && item.type == itemType && item.stack < item.maxStack)
+			{
+				target = item;
+				break;
+			}
+
+			if (item.IsAir && empty is null)
+			{
+				empty = item;
+			}
+		}
+
+		target ??= empty;
+		if (target is null)
+		{
+			return false;
+		}
+
+		if (target.IsAir)
+		{
+			target.SetDefaults(itemType);
+			target.stack = 1;
+		}
+		else
+		{
+			target.stack++;
+		}
+
+		return true;
 	}
 
 	private static bool IsOwnCrop(Tile tile, int style) =>
@@ -689,21 +872,31 @@ internal static class VillageLivelihood
 	{
 		Tile tile = Main.tile[x, y];
 		bool open = !tile.HasTile || (allowWildGrowth && ForestHouse.IsWildGrowth(x, y, tile));
-		return open && IsUnmarked(tile) && (IsNaturalWall(tile.WallType) || allowHouseWall && tile.WallType == WallID.Wood);
+		return open && IsUnmarked(tile) && (IsNaturalWall(tile.WallType) || allowHouseWall && IsVillageHouseWall(tile.WallType));
 	}
+
+	private static bool IsVillageHouseWall(ushort wall) => wall is WallID.Wood or WallID.BorealWood or WallID.PalmWood
+		or WallID.RichMaogany or WallID.Ebonwood or WallID.Shadewood or WallID.Pearlwood
+		or WallID.SmoothSandstone or WallID.SandstoneBrick or WallID.SnowBrick or WallID.GrayBrick or WallID.RedBrick
+		or WallID.EbonstoneBrick or WallID.CrimstoneBrick or WallID.PearlstoneBrick
+		or WallID.Mushroom or WallID.GraniteBlock or WallID.MarbleBlock or WallID.ObsidianBrick or WallID.HellstoneBrick;
 
 	private static bool IsUnmarked(Tile tile) =>
 		tile.LiquidAmount == 0 && !tile.HasActuator && !tile.RedWire && !tile.BlueWire && !tile.GreenWire && !tile.YellowWire
 		&& tile.TileColor == PaintID.None && tile.WallColor == PaintID.None && !tile.IsTileInvisible && !tile.IsTileFullbright;
 
-	private static bool IsNaturalWall(ushort wall) => wall is WallID.None or WallID.DirtUnsafe or WallID.DirtUnsafe1
-		or WallID.DirtUnsafe2 or WallID.DirtUnsafe3 or WallID.DirtUnsafe4 or WallID.CaveUnsafe
-		or WallID.Cave2Unsafe or WallID.Cave3Unsafe or WallID.Cave4Unsafe or WallID.Cave5Unsafe or WallID.Cave6Unsafe
-		or WallID.Cave7Unsafe or WallID.Cave8Unsafe or WallID.RocksUnsafe1 or WallID.RocksUnsafe2 or WallID.RocksUnsafe3
-		or WallID.RocksUnsafe4 or WallID.GrassUnsafe;
+	private static bool IsNaturalWall(ushort wall) => VillageBiomeCatalog.IsNaturalUndergroundWall(wall);
 
 	private static bool IsNaturalGround(ushort type) =>
-		type is TileID.Grass or TileID.Dirt or TileID.Stone or TileID.ClayBlock or TileID.Mud;
+		type is TileID.Grass or TileID.Dirt or TileID.Stone or TileID.ClayBlock or TileID.Mud or TileID.Silt or TileID.Slush
+			or TileID.Sand or TileID.HardenedSand or TileID.Sandstone or TileID.SnowBlock or TileID.IceBlock
+			or TileID.JungleGrass or TileID.MushroomGrass or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass
+			or TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone
+			or TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand
+			or TileID.CorruptHardenedSand or TileID.CrimsonHardenedSand or TileID.HallowHardenedSand
+			or TileID.CorruptSandstone or TileID.CrimsonSandstone or TileID.HallowSandstone
+			or TileID.CorruptIce or TileID.FleshIce or TileID.HallowedIce
+			or TileID.Granite or TileID.Marble or TileID.Ash or TileID.AshGrass or TileID.Coralstone or TileID.GolfGrass;
 
 	private static bool IntersectsPlot(Rectangle area, IReadOnlyList<Rectangle> reservedPlots)
 	{

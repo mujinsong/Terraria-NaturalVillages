@@ -25,25 +25,59 @@ public sealed class VillageSystem : ModSystem
 	private const double RetryDelay = 5 * 60;
 	private const int ResidentRespawnDelay = 60 * 60;
 	private const int BannerHintDelay = 180;
+	private const int FortStageDelay = 20 * 60;
 	private const int GrowthChecks = 4;
+	private const int WildChecks = 4;
+	private const int MaxWildMigrants = 24;
+	private const int NaturalRevengeIntervalDays = 7;
 
 	private enum PacketType : byte
 	{
 		RequestHostilitySync = 1,
 		SyncHostility = 2,
+		RequestScheduleRevengeDay = 3,
+		RequestDeclareWar = 4,
 	}
 
 	internal static bool CheckingVillageHouse;
+	internal static bool DemolishingRuin;
 	private static int activeTilePlayer = -1;
 	private static readonly Dictionary<int, HashSet<string>> clientHostilePlayers = [];
+	private static readonly Dictionary<int, HashSet<int>> clientHostileVillages = [];
+	private static bool clientRevengeDayActive;
+	private static int clientRevengeDayScheduled = -1;
+	private static int clientGameDay;
 
 	private readonly List<Village> villages = [];
 	private readonly List<Rectangle> plots = [];
+	private readonly List<WildMigrant> wildMigrants = [];
+	private int nextVillageId = 3;
 	private bool surveyedForest;
 	private bool surveyedCave;
+	private bool seededWildBiomes;
 	private bool wasDay;
 	private int gameDay;
 	private int growthChecksToday;
+	private int wildChecksToday;
+	private int revengeDayScheduled = -1;
+	private bool revengeDayActive;
+	private int revengeStartDay = -1;
+
+	internal static bool IsRevengeDayActive =>
+		Main.netMode == NetmodeID.MultiplayerClient
+			? clientRevengeDayActive
+			: ModContent.GetInstance<VillageSystem>().revengeDayActive;
+
+	internal static bool IsNextDawnRevengeDayScheduled()
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return clientRevengeDayScheduled > clientGameDay;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		return system.revengeDayScheduled > system.gameDay;
+	}
 
 	public override void Load()
 	{
@@ -62,8 +96,13 @@ public sealed class VillageSystem : ModSystem
 		On_MessageBuffer.GetData -= TrackTileManipulationPlayer;
 		On_Wiring.DeActive -= ProtectBannerCeilingActuation;
 		CheckingVillageHouse = false;
+		DemolishingRuin = false;
 		activeTilePlayer = -1;
 		clientHostilePlayers.Clear();
+		clientHostileVillages.Clear();
+		clientRevengeDayActive = false;
+		clientRevengeDayScheduled = -1;
+		clientGameDay = 0;
 	}
 
 	public override void OnWorldLoad() => Reset();
@@ -74,11 +113,11 @@ public sealed class VillageSystem : ModSystem
 	{
 		SurveyForest(GenVars.structures);
 		SurveyCave(GenVars.structures);
+		SeedInitialWildResidents(GenVars.structures);
 	}
 
 	public override void PostWorldLoad()
 	{
-		// Old worlds recorded a forest survey only when a valid plot was found.
 		var world = Main.ActiveWorldFileData;
 		if (!surveyedForest && world.WorldGenModsRecorded && world.TryGetModVersionGeneratedWith(Mod.Name, out _))
 		{
@@ -95,6 +134,11 @@ public sealed class VillageSystem : ModSystem
 			SurveyCave(null);
 		}
 
+		if (!seededWildBiomes)
+		{
+			SeedInitialWildResidents(null);
+		}
+
 		MigrateVillageBanners();
 		wasDay = Main.dayTime;
 	}
@@ -103,21 +147,19 @@ public sealed class VillageSystem : ModSystem
 	{
 		if (Main.dayTime && !wasDay)
 		{
-			gameDay++;
-			growthChecksToday = 0;
-			foreach (Village village in villages)
-			{
-				foreach (Household household in village.Households)
-				{
-					household.WorkRetryTicks = 0;
-				}
-			}
+			OnDawn();
 		}
 
 		wasDay = Main.dayTime;
 		bool refreshResidents = Main.GameUpdateCount % 30 == 0;
 		foreach (Village village in villages)
 		{
+			if (village.IsRuined)
+			{
+				continue;
+			}
+
+			bool villageAtWar = revengeDayActive && (village.HostileVillages.Count > 0 || village.HostilePlayers.Count > 0);
 			foreach (Household household in village.Households)
 			{
 				if (household.RespawnTicks > 0)
@@ -135,7 +177,9 @@ public sealed class VillageSystem : ModSystem
 					{
 						TryOccupy(village, household);
 					}
-					else if (household.Occupied && Main.dayTime && IsLivelihood(household.Role) && household.LastWorkDay < gameDay)
+					else if (!villageAtWar && household.Occupied && Main.dayTime
+						&& (IsLivelihood(household.Role) || household.Role == ResidentRole.Hunter)
+						&& household.LastWorkDay < gameDay)
 					{
 						if (household.WorkRetryTicks > 0)
 						{
@@ -143,8 +187,11 @@ public sealed class VillageSystem : ModSystem
 						}
 						else
 						{
+							VillageBiome workBiome = household.Role == ResidentRole.Hunter
+								? VillageBiomeCatalog.DetectBiomeAt(household.Origin.X, household.Origin.Y)
+								: household.PrimaryBiome;
 							household.WorkTarget = VillageLivelihood.TryWork(household.Role, household.Origin,
-								village.Underground, village.Territory, plots, household.WorkData, out bool completed);
+								workBiome, village.Territory, GetActivePlots(), household.WorkData, out bool completed);
 							if (completed)
 							{
 								household.LastWorkDay = gameDay;
@@ -159,12 +206,37 @@ public sealed class VillageSystem : ModSystem
 
 				if (refreshResidents)
 				{
-					UpdateResident(village, household);
+					UpdateResident(village, household, villageAtWar);
+				}
+			}
+
+			// Ten-household Town fortification staged construction by Ordinary residents.
+			if (village.IsTown && village.TownFortStage < VillageFortification.MaxFortStage && HasActiveOrdinary(village))
+			{
+				if (village.FortRetryTicks > 0)
+				{
+					village.FortRetryTicks--;
+				}
+				else
+				{
+					village.FortRetryTicks = FortStageDelay;
+					List<Point> activeOrigins = GetActiveHouseOrigins(village);
+					if (VillageFortification.TryBuildTownFortificationStage(village.Biome, village.Bounds, activeOrigins, village.TownFortStage))
+					{
+						village.TownFortStage++;
+						Mod.Logger.Info($"Town {village.Id} ({village.Biome}) finished fortification stage {village.TownFortStage}.");
+					}
 				}
 			}
 		}
 
-		// Make the four independent roll opportunities available across the daylight hours.
+		if (refreshResidents)
+		{
+			UpdateWildMigrants();
+			UpdateRevengeDayCompletion();
+		}
+
+		// Four daily village expansion checks across daylight hours.
 		while (Main.dayTime && growthChecksToday < GrowthChecks && Main.time >= growthChecksToday * 13_500)
 		{
 			growthChecksToday++;
@@ -173,14 +245,101 @@ public sealed class VillageSystem : ModSystem
 				TryRecruitHousehold();
 			}
 		}
+
+		// Four daily wild resident spawn checks across daylight hours (50% each).
+		while (Main.dayTime && wildChecksToday < WildChecks && Main.time >= wildChecksToday * 13_500)
+		{
+			wildChecksToday++;
+			if (Main.rand.NextBool())
+			{
+				TrySpawnWildMigrant();
+			}
+		}
+	}
+
+	private void OnDawn()
+	{
+		gameDay++;
+		growthChecksToday = 0;
+		wildChecksToday = 0;
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				household.WorkRetryTicks = 0;
+			}
+		}
+
+		bool scheduledNow = revengeDayScheduled > 0 && gameDay >= revengeDayScheduled;
+		bool naturalNow = !revengeDayActive && HasAnyHostileVillagePair()
+			&& gameDay > 0 && gameDay % NaturalRevengeIntervalDays == 0;
+		if (scheduledNow || naturalNow)
+		{
+			revengeDayScheduled = -1;
+			if (!revengeDayActive && (HasAnyHostileVillagePair() || HasAnyVillageHostileToPlayer()))
+			{
+				revengeDayActive = true;
+				revengeStartDay = gameDay;
+				Mod.Logger.Info($"Revenge Day dawned on day {gameDay}.");
+				BroadcastMessage("Mods.NaturalVillages.Messages.RevengeDayDawn", new Color(255, 70, 70));
+			}
+
+			SendHostilitySync();
+		}
+		else if (revengeDayActive && !HasAnyHostileVillagePair() && gameDay > revengeStartDay)
+		{
+			EndRevengeDay();
+		}
+	}
+
+	private void UpdateRevengeDayCompletion()
+	{
+		if (!revengeDayActive)
+		{
+			return;
+		}
+
+		if (!HasAnyHostileVillagePair() && !HasAnyVillageHostileToPlayer())
+		{
+			EndRevengeDay();
+		}
+	}
+
+	private void EndRevengeDay()
+	{
+		if (!revengeDayActive)
+		{
+			return;
+		}
+
+		revengeDayActive = false;
+		revengeStartDay = -1;
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				household.Actor?.SetMarchTarget(null);
+			}
+		}
+
+		Mod.Logger.Info($"Revenge Day concluded on day {gameDay}.");
+		BroadcastMessage("Mods.NaturalVillages.Messages.RevengeDayEnded", new Color(240, 210, 110));
+		SendHostilitySync();
 	}
 
 	public override void SaveWorldData(TagCompound tag)
 	{
 		tag["SurveyedDuringGeneration"] = surveyedForest;
 		tag["SurveyedCave"] = surveyedCave;
+		tag["SeededWildBiomes"] = seededWildBiomes;
+		tag["NextVillageId"] = nextVillageId;
 		tag["GameDay"] = gameDay;
 		tag["GrowthChecks"] = growthChecksToday;
+		tag["WildChecks"] = wildChecksToday;
+		tag["RevengeDayScheduled"] = revengeDayScheduled;
+		tag["RevengeDayActive"] = revengeDayActive;
+		tag["RevengeStartDay"] = revengeStartDay;
+
 		var savedVillages = new List<TagCompound>(villages.Count);
 		foreach (Village village in villages)
 		{
@@ -192,6 +351,10 @@ public sealed class VillageSystem : ModSystem
 					["Id"] = household.Id,
 					["HouseX"] = household.Origin.X,
 					["HouseY"] = household.Origin.Y,
+					["PrimaryBiome"] = (int)household.PrimaryBiome,
+					["AccentBiome"] = (int)household.AccentBiome,
+					["ResidentStyle"] = (int)household.ResidentStyle,
+					["VisualSeed"] = (int)household.VisualSeed,
 					["Stage"] = (int)household.Stage,
 					["Occupied"] = household.Occupied,
 					["Revoked"] = household.Revoked,
@@ -212,13 +375,34 @@ public sealed class VillageSystem : ModSystem
 			savedVillages.Add(new TagCompound
 			{
 				["Id"] = village.Id,
+				["Biome"] = (int)village.Biome,
 				["Underground"] = village.Underground,
+				["IsTown"] = village.IsTown,
+				["TownFortStage"] = village.TownFortStage,
+				["IsRuined"] = village.IsRuined,
 				["Households"] = residents,
 				["HostilePlayers"] = new List<string>(village.HostilePlayers),
+				["HostileVillages"] = new List<int>(village.HostileVillages),
 			});
 		}
 
 		tag["Villages"] = savedVillages;
+
+		var savedWild = new List<TagCompound>(wildMigrants.Count);
+		foreach (WildMigrant migrant in wildMigrants)
+		{
+			savedWild.Add(new TagCompound
+			{
+				["X"] = migrant.TilePosition.X,
+				["Y"] = migrant.TilePosition.Y,
+				["Biome"] = (int)migrant.Biome,
+				["Seed"] = (int)migrant.VisualSeed,
+				["Pioneer"] = migrant.IsPioneer,
+				["Dir"] = migrant.Direction,
+			});
+		}
+
+		tag["WildMigrants"] = savedWild;
 	}
 
 	public override void LoadWorldData(TagCompound tag)
@@ -226,29 +410,72 @@ public sealed class VillageSystem : ModSystem
 		Reset();
 		surveyedForest = tag.GetBool("SurveyedDuringGeneration");
 		surveyedCave = tag.GetBool("SurveyedCave");
+		seededWildBiomes = tag.GetBool("SeededWildBiomes");
 		gameDay = Math.Max(0, tag.GetInt("GameDay"));
 		growthChecksToday = Math.Clamp(tag.GetInt("GrowthChecks"), 0, GrowthChecks);
+		wildChecksToday = Math.Clamp(tag.GetInt("WildChecks"), 0, WildChecks);
+		revengeDayScheduled = tag.ContainsKey("RevengeDayScheduled") ? tag.GetInt("RevengeDayScheduled") : -1;
+		revengeDayActive = tag.GetBool("RevengeDayActive");
+		revengeStartDay = tag.ContainsKey("RevengeStartDay") ? tag.GetInt("RevengeStartDay") : -1;
 
 		if (!tag.ContainsKey("Villages"))
 		{
-			LoadVillage(ForestVillageId, underground: false, [tag], null);
+			LoadVillage(ForestVillageId, VillageBiome.Forest, [tag], null, null, false, 0, false);
 			return;
 		}
 
+		int maxLoadedId = 2;
 		foreach (TagCompound data in tag.GetList<TagCompound>("Villages"))
 		{
 			bool underground = data.GetBool("Underground");
+			int rawBiome = data.ContainsKey("Biome") ? data.GetInt("Biome") : (underground ? (int)VillageBiome.Cave : (int)VillageBiome.Forest);
+			VillageBiome biome = Enum.IsDefined((VillageBiome)rawBiome) ? (VillageBiome)rawBiome : (underground ? VillageBiome.Cave : VillageBiome.Forest);
+			int villageId = data.ContainsKey("Id") && data.GetInt("Id") > 0
+				? data.GetInt("Id")
+				: (underground ? CaveVillageId : ForestVillageId);
+			maxLoadedId = Math.Max(maxLoadedId, villageId);
 			IList<string>? hostilePlayers = data.ContainsKey("HostilePlayers")
 				? data.GetList<string>("HostilePlayers")
 				: null;
-			LoadVillage(underground ? CaveVillageId : ForestVillageId, underground,
-				data.GetList<TagCompound>("Households"), hostilePlayers);
+			IList<int>? hostileVillages = data.ContainsKey("HostileVillages")
+				? data.GetList<int>("HostileVillages")
+				: null;
+			bool isTown = data.GetBool("IsTown");
+			int fortStage = Math.Clamp(data.GetInt("TownFortStage"), 0, VillageFortification.MaxFortStage);
+			bool isRuined = data.GetBool("IsRuined");
+			LoadVillage(villageId, biome, data.GetList<TagCompound>("Households"),
+				hostilePlayers, hostileVillages, isTown, fortStage, isRuined);
+		}
+
+		int savedNextId = tag.ContainsKey("NextVillageId") ? tag.GetInt("NextVillageId") : 3;
+		nextVillageId = Math.Max(savedNextId, maxLoadedId + 1);
+
+		if (tag.ContainsKey("WildMigrants"))
+		{
+			foreach (TagCompound m in tag.GetList<TagCompound>("WildMigrants"))
+			{
+				Point pos = new(m.GetInt("X"), m.GetInt("Y"));
+				if (!WorldGen.InWorld(pos.X, pos.Y, 16))
+				{
+					continue;
+				}
+
+				int rawBiome = m.GetInt("Biome");
+				VillageBiome biome = Enum.IsDefined((VillageBiome)rawBiome) ? (VillageBiome)rawBiome : VillageBiome.Forest;
+				wildMigrants.Add(new WildMigrant(pos, biome, (byte)m.GetInt("Seed"), m.GetBool("Pioneer"), m.GetInt("Dir") < 0 ? -1 : 1));
+			}
 		}
 	}
 
-	private void LoadVillage(int id, bool underground, IList<TagCompound> residents, IList<string>? hostilePlayers)
+	private void LoadVillage(int id, VillageBiome biome, IList<TagCompound> residents,
+		IList<string>? hostilePlayers, IList<int>? hostileVillages, bool isTown, int fortStage, bool isRuined)
 	{
-		Village village = new(id, underground);
+		Village village = new(id, biome)
+		{
+			IsTown = isTown,
+			TownFortStage = fortStage,
+			IsRuined = isRuined,
+		};
 		if (hostilePlayers is not null)
 		{
 			foreach (string playerName in hostilePlayers)
@@ -260,6 +487,18 @@ public sealed class VillageSystem : ModSystem
 			}
 		}
 
+		if (hostileVillages is not null)
+		{
+			foreach (int enemyVillageId in hostileVillages)
+			{
+				if (enemyVillageId > 0 && enemyVillageId != id)
+				{
+					village.HostileVillages.Add(enemyVillageId);
+				}
+			}
+		}
+
+		bool underground = village.Underground;
 		var usedIds = new HashSet<int>();
 		foreach (TagCompound data in residents)
 		{
@@ -269,13 +508,13 @@ public sealed class VillageSystem : ModSystem
 			}
 
 			Point origin = new(data.GetInt("HouseX"), data.GetInt("HouseY"));
-			if (!WorldGen.InWorld(origin.X, origin.Y, 20) || !CanReserve(origin))
+			if (!WorldGen.InWorld(origin.X, origin.Y, 20) || (!isRuined && !CanReserve(origin)))
 			{
 				continue;
 			}
 
 			var stage = (HouseStage)Math.Clamp(data.GetInt("Stage"), (int)HouseStage.Frame, (int)HouseStage.Complete);
-			bool revoked = data.GetBool("Revoked");
+			bool revoked = data.GetBool("Revoked") || isRuined;
 			bool occupied = !revoked && stage == HouseStage.Complete
 				&& (!data.ContainsKey("Occupied") || data.GetBool("Occupied"));
 			int storedRole = data.GetInt("Role");
@@ -292,11 +531,23 @@ public sealed class VillageSystem : ModSystem
 				usedIds.Add(householdId);
 			}
 
+			VillageBiome primaryBiome = data.ContainsKey("PrimaryBiome") && Enum.IsDefined((VillageBiome)data.GetInt("PrimaryBiome"))
+				? (VillageBiome)data.GetInt("PrimaryBiome")
+				: biome;
+			VillageBiome accentBiome = data.ContainsKey("AccentBiome") && Enum.IsDefined((VillageBiome)data.GetInt("AccentBiome"))
+				? (VillageBiome)data.GetInt("AccentBiome")
+				: primaryBiome;
+			VillageBiome residentStyle = data.ContainsKey("ResidentStyle") && Enum.IsDefined((VillageBiome)data.GetInt("ResidentStyle"))
+				? (VillageBiome)data.GetInt("ResidentStyle")
+				: accentBiome;
+			byte visualSeed = data.ContainsKey("VisualSeed") ? (byte)data.GetInt("VisualSeed") : (byte)((id * 31 + householdId * 17) & 0xFF);
+
 			float workX = data.GetFloat("WorkX");
 			float workY = data.GetFloat("WorkY");
 			double delay = data.GetDouble("TimeRemaining");
-			Household household = new(householdId, origin)
+			Household household = new(householdId, origin, primaryBiome, accentBiome, visualSeed)
 			{
+				ResidentStyle = residentStyle,
 				Stage = stage,
 				Occupied = occupied,
 				Revoked = revoked,
@@ -312,12 +563,17 @@ public sealed class VillageSystem : ModSystem
 
 		if (village.Households.Count != 0)
 		{
+			if (village.Occupied >= 10)
+			{
+				village.IsTown = true;
+			}
+
 			villages.Add(village);
-			if (underground)
+			if (biome == VillageBiome.Cave)
 			{
 				surveyedCave = true;
 			}
-			else
+			else if (biome == VillageBiome.Forest)
 			{
 				surveyedForest = true;
 			}
@@ -328,6 +584,11 @@ public sealed class VillageSystem : ModSystem
 	{
 		foreach (Village village in villages)
 		{
+			if (village.IsRuined)
+			{
+				continue;
+			}
+
 			foreach (Household household in village.Households)
 			{
 				if (household.Revoked || household.Stage != HouseStage.Complete || ForestHouse.HasBanner(household.Origin))
@@ -337,7 +598,7 @@ public sealed class VillageSystem : ModSystem
 
 				List<int>? temporarilyEvicted = TemporarilyEvictVanillaTownNpcs(household.Origin);
 				bool migrated = ForestHouse.IsHabitable(household.Origin, requireBanner: false)
-					&& ForestHouse.TryPlaceBanner(household.Origin, village.Underground);
+					&& ForestHouse.TryPlaceBanner(household.Origin, household.PrimaryBiome);
 				if (migrated)
 				{
 					Mod.Logger.Info(
@@ -377,14 +638,32 @@ public sealed class VillageSystem : ModSystem
 	{
 		villages.Clear();
 		plots.Clear();
+		wildMigrants.Clear();
 		clientHostilePlayers.Clear();
+		clientHostileVillages.Clear();
+		clientRevengeDayActive = false;
+		clientRevengeDayScheduled = -1;
+		clientGameDay = 0;
+		nextVillageId = 3;
 		surveyedForest = false;
 		surveyedCave = false;
+		seededWildBiomes = false;
 		gameDay = 0;
 		growthChecksToday = 0;
+		wildChecksToday = 0;
+		revengeDayScheduled = -1;
+		revengeDayActive = false;
+		revengeStartDay = -1;
 		wasDay = false;
 		CheckingVillageHouse = false;
+		DemolishingRuin = false;
 		activeTilePlayer = -1;
+	}
+
+	internal static string GetVillageDisplayName(int villageId, VillageBiome biome)
+	{
+		string biomeName = Language.GetTextValue($"Mods.NaturalVillages.Biomes.{biome}");
+		return $"{biomeName} #{villageId}";
 	}
 
 	internal static bool HasVillageBannerInCheckedRoom()
@@ -398,6 +677,11 @@ public sealed class VillageSystem : ModSystem
 
 	internal static bool CanCurrentActorBreakBanner(int tileX, int tileY, bool notify)
 	{
+		if (DemolishingRuin)
+		{
+			return true;
+		}
+
 		Player? actor = ResolveBannerActor(tileX, tileY);
 		if (actor is null)
 		{
@@ -409,7 +693,7 @@ public sealed class VillageSystem : ModSystem
 			return true;
 		}
 
-		bool hasModPlayer = actor.TryGetModPlayer(out VillagePlayer? villagePlayer);
+		bool hasModPlayer = actor.TryGetModPlayer(out VillagePlayer? villagePlayer) && villagePlayer is not null;
 		if (notify && (!hasModPlayer || villagePlayer!.BannerHintCooldown <= 0))
 		{
 			if (hasModPlayer)
@@ -437,7 +721,7 @@ public sealed class VillageSystem : ModSystem
 
 	internal static void OnBannerDestroyed(int tileX, int tileY)
 	{
-		if (Main.netMode == NetmodeID.MultiplayerClient)
+		if (Main.netMode == NetmodeID.MultiplayerClient || DemolishingRuin)
 		{
 			return;
 		}
@@ -451,17 +735,7 @@ public sealed class VillageSystem : ModSystem
 
 		if (!household.Revoked)
 		{
-			household.Revoked = true;
-			if (household.Occupied)
-			{
-				household.Occupied = false;
-				village.Occupied = Math.Max(0, village.Occupied - 1);
-			}
-
-			household.WorkTarget = null;
-			household.RespawnTicks = 0;
-			system.Mod.Logger.Info(
-				$"Village {village.Id}, household {household.Id} banner destroyed at ({tileX}, {tileY}); house ownership revoked.");
+			system.RevokeHousehold(village, household, $"banner destroyed at ({tileX}, {tileY})");
 		}
 
 		Player? actor = ResolveBannerActor(tileX, tileY);
@@ -469,6 +743,57 @@ public sealed class VillageSystem : ModSystem
 		{
 			system.MarkVillageHostile(village, actor);
 		}
+	}
+
+	private void RevokeHousehold(Village village, Household household, string reason)
+	{
+		if (household.Revoked)
+		{
+			return;
+		}
+
+		household.Revoked = true;
+		if (household.Occupied)
+		{
+			household.Occupied = false;
+			village.Occupied = Math.Max(0, village.Occupied - 1);
+		}
+
+		household.WorkTarget = null;
+		household.RespawnTicks = 0;
+		Mod.Logger.Info($"Village {village.Id}, household {household.Id} revoked ({reason}).");
+		RefillVacantRoles(village);
+		CheckVillageRuin(village);
+	}
+
+	private void CheckVillageRuin(Village village)
+	{
+		if (village.IsRuined)
+		{
+			return;
+		}
+
+		foreach (Household household in village.Households)
+		{
+			if (!household.Revoked)
+			{
+				return;
+			}
+		}
+
+		// Village has lost every active household and becomes an abandoned ruin!
+		village.IsRuined = true;
+		village.HostileVillages.Clear();
+		foreach (Village other in villages)
+		{
+			other.HostileVillages.Remove(village.Id);
+		}
+
+		Mod.Logger.Info($"Village {village.Id} ({village.Biome}) fell into ruin and its alert territory was lifted.");
+		BroadcastMessage("Mods.NaturalVillages.Messages.VillageRuined", new Color(196, 174, 154),
+			GetVillageDisplayName(village.Id, village.Biome));
+		SendHostilitySync();
+		UpdateRevengeDayCompletion();
 	}
 
 	internal static void MarkVillageHostileById(int villageId, Player? player)
@@ -504,6 +829,90 @@ public sealed class VillageSystem : ModSystem
 		return village is not null && village.HostilePlayers.Contains(player.name);
 	}
 
+	internal static bool AreVillagesHostile(int villageAId, int villageBId)
+	{
+		if (villageAId <= 0 || villageBId <= 0 || villageAId == villageBId)
+		{
+			return false;
+		}
+
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return clientHostileVillages.TryGetValue(villageAId, out HashSet<int>? set) && set.Contains(villageBId);
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? villageA = system.FindVillage(villageAId);
+		return villageA is not null && !villageA.IsRuined && villageA.HostileVillages.Contains(villageBId);
+	}
+
+	internal static void MarkVillagesMutuallyHostile(int villageAId, int villageBId)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient || villageAId <= 0 || villageBId <= 0 || villageAId == villageBId)
+		{
+			return;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? a = system.FindVillage(villageAId);
+		Village? b = system.FindVillage(villageBId);
+		if (a is null || b is null || a.IsRuined || b.IsRuined)
+		{
+			return;
+		}
+
+		bool addedA = a.HostileVillages.Add(b.Id);
+		bool addedB = b.HostileVillages.Add(a.Id);
+		if (addedA || addedB)
+		{
+			string nameA = GetVillageDisplayName(a.Id, a.Biome);
+			string nameB = GetVillageDisplayName(b.Id, b.Biome);
+			system.Mod.Logger.Info($"Villages {a.Id} ({a.Biome}) and {b.Id} ({b.Biome}) are now mutually hostile.");
+			system.BroadcastMessage("Mods.NaturalVillages.Messages.VillagesAtWar", new Color(255, 90, 75), nameA, nameB);
+			system.SendHostilitySync();
+		}
+	}
+
+	internal static bool DeclareVillageWar(int villageAId, int villageBId, Player? messenger)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient || villageAId <= 0 || villageBId <= 0 || villageAId == villageBId)
+		{
+			return false;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? a = system.FindVillage(villageAId);
+		Village? b = system.FindVillage(villageBId);
+		if (a is null || b is null || a.IsRuined || b.IsRuined)
+		{
+			return false;
+		}
+
+		MarkVillagesMutuallyHostile(villageAId, villageBId);
+		return true;
+	}
+
+	internal static bool ScheduleRevengeDay(Player? caller)
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return false;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		int targetDay = system.gameDay + 1;
+		if (system.revengeDayScheduled >= targetDay)
+		{
+			return false;
+		}
+
+		system.revengeDayScheduled = targetDay;
+		system.Mod.Logger.Info($"Revenge Day scheduled for dawn of day {targetDay} by '{caller?.name ?? "system"}'.");
+		system.BroadcastMessage("Mods.NaturalVillages.Messages.RevengeDayScheduled", new Color(255, 110, 80));
+		system.SendHostilitySync();
+		return true;
+	}
+
 	internal static void OnResidentKilled(int villageId, int householdId)
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient || villageId <= 0 || householdId <= 0)
@@ -525,8 +934,15 @@ public sealed class VillageSystem : ModSystem
 				continue;
 			}
 
+			bool killedInWar = system.revengeDayActive && village.HostileVillages.Count > 0;
 			household.Actor = null;
-			if (!household.Revoked)
+			if (killedInWar && !household.Revoked)
+			{
+				// In Revenge Day war, fallen households lose their resident permanently so a village can fall into ruin.
+				ClearBannerSilently(household.Origin);
+				system.RevokeHousehold(village, household, "fallen during Revenge Day");
+			}
+			else if (!household.Revoked)
 			{
 				household.RespawnTicks = ResidentRespawnDelay;
 				system.Mod.Logger.Info(
@@ -534,6 +950,26 @@ public sealed class VillageSystem : ModSystem
 			}
 
 			return;
+		}
+	}
+
+	private static void ClearBannerSilently(Point origin)
+	{
+		int bannerType = ModContent.TileType<VillageBanner>();
+		int x = origin.X + ForestHouse.BannerOffset.X;
+		for (int dy = 0; dy < ForestHouse.BannerHeight; dy++)
+		{
+			int y = origin.Y + ForestHouse.BannerOffset.Y + dy;
+			if (WorldGen.InWorld(x, y, 1) && Main.tile[x, y].HasTile && Main.tile[x, y].TileType == bannerType)
+			{
+				Tile tile = Main.tile[x, y];
+				tile.HasTile = false;
+			}
+		}
+
+		if (Main.netMode == NetmodeID.Server)
+		{
+			NetMessage.SendTileSquare(-1, x, origin.Y + ForestHouse.BannerOffset.Y, 1, ForestHouse.BannerHeight);
 		}
 	}
 
@@ -546,6 +982,32 @@ public sealed class VillageSystem : ModSystem
 
 		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
 		packet.Write((byte)PacketType.RequestHostilitySync);
+		packet.Send();
+	}
+
+	internal static void RequestScheduleRevengeDay()
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
+		packet.Write((byte)PacketType.RequestScheduleRevengeDay);
+		packet.Send();
+	}
+
+	internal static void RequestDeclareVillageWar(int villageAId, int villageBId)
+	{
+		if (Main.netMode != NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
+		packet.Write((byte)PacketType.RequestDeclareWar);
+		packet.Write(villageAId);
+		packet.Write(villageBId);
 		packet.Send();
 	}
 
@@ -568,6 +1030,23 @@ public sealed class VillageSystem : ModSystem
 					ReceiveHostilitySync(reader);
 				}
 				break;
+
+			case PacketType.RequestScheduleRevengeDay:
+				if (Main.netMode == NetmodeID.Server && whoAmI >= 0 && whoAmI < Main.maxPlayers)
+				{
+					ScheduleRevengeDay(Main.player[whoAmI]);
+				}
+				break;
+
+			case PacketType.RequestDeclareWar:
+				if (Main.netMode == NetmodeID.Server)
+				{
+					int villageA = reader.ReadInt32();
+					int villageB = reader.ReadInt32();
+					Player? sender = whoAmI >= 0 && whoAmI < Main.maxPlayers ? Main.player[whoAmI] : null;
+					DeclareVillageWar(villageA, villageB, sender);
+				}
+				break;
 		}
 	}
 
@@ -580,6 +1059,9 @@ public sealed class VillageSystem : ModSystem
 
 		ModPacket packet = Mod.GetPacket();
 		packet.Write((byte)PacketType.SyncHostility);
+		packet.Write(revengeDayActive);
+		packet.Write(revengeDayScheduled);
+		packet.Write(gameDay);
 		packet.Write(villages.Count);
 		foreach (Village village in villages)
 		{
@@ -589,6 +1071,12 @@ public sealed class VillageSystem : ModSystem
 			{
 				packet.Write(name);
 			}
+
+			packet.Write(village.HostileVillages.Count);
+			foreach (int enemyId in village.HostileVillages)
+			{
+				packet.Write(enemyId);
+			}
 		}
 
 		packet.Send(toClient);
@@ -597,6 +1085,10 @@ public sealed class VillageSystem : ModSystem
 	private static void ReceiveHostilitySync(BinaryReader reader)
 	{
 		clientHostilePlayers.Clear();
+		clientHostileVillages.Clear();
+		clientRevengeDayActive = reader.ReadBoolean();
+		clientRevengeDayScheduled = reader.ReadInt32();
+		clientGameDay = reader.ReadInt32();
 		int villageCount = reader.ReadInt32();
 		for (int i = 0; i < villageCount; i++)
 		{
@@ -613,6 +1105,15 @@ public sealed class VillageSystem : ModSystem
 			}
 
 			clientHostilePlayers[villageId] = players;
+
+			int enemyCount = reader.ReadInt32();
+			var enemies = new HashSet<int>();
+			for (int j = 0; j < enemyCount; j++)
+			{
+				enemies.Add(reader.ReadInt32());
+			}
+
+			clientHostileVillages[villageId] = enemies;
 		}
 	}
 
@@ -623,19 +1124,69 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
-		Mod.Logger.Info($"Village {village.Id} is now permanently hostile toward '{player.name}'.");
-		string messageKey = village.Underground
-			? "Mods.NaturalVillages.Messages.VillageHostileCave"
-			: "Mods.NaturalVillages.Messages.VillageHostileForest";
-		if (Main.netMode == NetmodeID.Server)
+		Mod.Logger.Info($"Village {village.Id} ({village.Biome}) is now permanently hostile toward '{player.name}'.");
+		if (village.Biome == VillageBiome.Forest)
 		{
-			ChatHelper.BroadcastChatMessage(NetworkText.FromKey(messageKey, player.name), new Color(255, 75, 75));
-			SendHostilitySync();
+			BroadcastMessage("Mods.NaturalVillages.Messages.VillageHostileForest", new Color(255, 75, 75), player.name);
+		}
+		else if (village.Biome == VillageBiome.Cave)
+		{
+			BroadcastMessage("Mods.NaturalVillages.Messages.VillageHostileCave", new Color(255, 75, 75), player.name);
 		}
 		else
 		{
-			Main.NewText(Language.GetTextValue(messageKey, player.name), 255, 75, 75);
+			BroadcastMessage("Mods.NaturalVillages.Messages.VillageHostileGeneric", new Color(255, 75, 75),
+				player.name, GetVillageDisplayName(village.Id, village.Biome));
 		}
+
+		SendHostilitySync();
+	}
+
+	private void BroadcastMessage(string key, Color color, params object[] args)
+	{
+		if (Main.netMode == NetmodeID.Server)
+		{
+			ChatHelper.BroadcastChatMessage(NetworkText.FromKey(key, args), color);
+		}
+		else
+		{
+			Main.NewText(Language.GetTextValue(key, args), color.R, color.G, color.B);
+		}
+	}
+
+	private bool HasAnyHostileVillagePair()
+	{
+		foreach (Village village in villages)
+		{
+			if (village.IsRuined)
+			{
+				continue;
+			}
+
+			foreach (int enemyId in village.HostileVillages)
+			{
+				Village? enemy = FindVillage(enemyId);
+				if (enemy is not null && !enemy.IsRuined)
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private bool HasAnyVillageHostileToPlayer()
+	{
+		foreach (Village village in villages)
+		{
+			if (!village.IsRuined && village.HostilePlayers.Count > 0)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private Village? FindVillage(int villageId)
@@ -728,35 +1279,246 @@ public sealed class VillageSystem : ModSystem
 	private void SurveyForest(StructureMap? structures)
 	{
 		surveyedForest = true;
-		FoundVillage(ForestVillageId, underground: false, ForestHouse.FindSite(structures), structures);
+		FoundVillage(ForestVillageId, VillageBiome.Forest, ForestHouse.FindSiteForBiome(VillageBiome.Forest, CanReserve, structures), structures);
 	}
 
 	private void SurveyCave(StructureMap? structures)
 	{
 		surveyedCave = true;
-		FoundVillage(CaveVillageId, underground: true, ForestHouse.FindUndergroundSite(CanReserve, structures), structures);
+		FoundVillage(CaveVillageId, VillageBiome.Cave, ForestHouse.FindSiteForBiome(VillageBiome.Cave, CanReserve, structures), structures);
 	}
 
-	private void FoundVillage(int id, bool underground, Point? site, StructureMap? structures)
+	private void SeedInitialWildResidents(StructureMap? structures)
 	{
-		if (site is not Point origin || !CanReserve(origin))
+		seededWildBiomes = true;
+		foreach (VillageBiome biome in VillageBiomeCatalog.AllBiomes)
 		{
-			Mod.Logger.Info($"No safe {(underground ? "underground" : "forest")} village site found.");
+			if (wildMigrants.Count >= MaxWildMigrants)
+			{
+				break;
+			}
+
+			Point? site = ForestHouse.FindSiteForBiome(biome, CanReserve, structures);
+			if (site is not Point origin)
+			{
+				continue;
+			}
+
+			Point standPos = new(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+			bool pioneer = Main.rand.Next(10) == 0;
+			int dir = Main.rand.NextBool() ? 1 : -1;
+			wildMigrants.Add(new WildMigrant(standPos, biome, (byte)Main.rand.Next(256), pioneer, dir));
+		}
+
+		Mod.Logger.Info($"Seeded {wildMigrants.Count} wild residents across available biomes.");
+	}
+
+	private void TrySpawnWildMigrant()
+	{
+		if (wildMigrants.Count >= MaxWildMigrants)
+		{
 			return;
 		}
 
+		VillageBiome biome = VillageBiomeCatalog.AllBiomes[Main.rand.Next(VillageBiomeCatalog.AllBiomes.Length)];
+		Point? site = ForestHouse.FindSiteForBiome(biome, CanReserve, null, GetRuinedPlots());
+		if (site is not Point origin)
+		{
+			return;
+		}
+
+		Point standPos = new(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+		bool pioneer = Main.rand.Next(10) == 0;
+		int dir = Main.rand.NextBool() ? 1 : -1;
+		wildMigrants.Add(new WildMigrant(standPos, biome, (byte)Main.rand.Next(256), pioneer, dir));
+	}
+
+	private void UpdateWildMigrants()
+	{
+		for (int i = wildMigrants.Count - 1; i >= 0; i--)
+		{
+			WildMigrant migrant = wildMigrants[i];
+			NPC? npc = migrant.GetNpc();
+			if (npc is not null)
+			{
+				migrant.TilePosition = new Point((int)(npc.Center.X / 16f), (int)(npc.Bottom.Y / 16f));
+			}
+			else
+			{
+				// Lightweight world-scale wandering when no player is nearby.
+				int nextX = Math.Clamp(migrant.TilePosition.X + migrant.Direction * 3, 50, Main.maxTilesX - 50);
+				if (nextX <= 52 || nextX >= Main.maxTilesX - 52)
+				{
+					migrant.Direction = -migrant.Direction;
+				}
+				else
+				{
+					migrant.TilePosition = new Point(nextX, migrant.TilePosition.Y);
+				}
+			}
+
+			if (!migrant.IsPioneer)
+			{
+				// 90% Wanderers: enroll into the first living village whose alert territory they enter.
+				Village? host = FindLivingVillageContaining(migrant.TilePosition);
+				if (host is not null && TryEnrollWildMigrant(host, migrant))
+				{
+					DeactivateWildNpc(migrant, npc);
+					wildMigrants.RemoveAt(i);
+					continue;
+				}
+			}
+			else
+			{
+				// 10% Pioneers: found a new village on open safe ground outside existing living village alert ranges.
+				if (FindLivingVillageContaining(migrant.TilePosition) is null)
+				{
+					VillageBiome localBiome = VillageBiomeCatalog.DetectBiomeAt(migrant.TilePosition.X, migrant.TilePosition.Y);
+					Point? site = ForestHouse.FindNewSiteForBiome([migrant.TilePosition], localBiome, CanReserve, null, GetRuinedPlots());
+					if (site is Point origin && !IsInsideAnyLivingVillageTerritory(origin))
+					{
+						int newId = nextVillageId++;
+						FoundVillage(newId, localBiome, origin, null);
+						DeactivateWildNpc(migrant, npc);
+						wildMigrants.RemoveAt(i);
+						continue;
+					}
+				}
+			}
+
+			SyncWildMigrantNpc(migrant, npc);
+		}
+	}
+
+	private bool TryEnrollWildMigrant(Village village, WildMigrant migrant)
+	{
+		List<Point> anchors = GetActiveAnchorCenters(village);
+		if (anchors.Count == 0)
+		{
+			return false;
+		}
+
+		List<Rectangle> ruinedPlots = GetRuinedPlots();
+		if (ForestHouse.FindNewSiteForBiome(anchors, village.Biome, CanReserve, null, ruinedPlots) is Point origin)
+		{
+			ReserveHouseholdForVillage(village, origin, migrant.VisualSeed);
+			Mod.Logger.Info($"Wild resident enrolled in village {village.Id} ({village.Biome}) at ({origin.X}, {origin.Y}).");
+			return true;
+		}
+
+		return false;
+	}
+
+	private void SyncWildMigrantNpc(WildMigrant migrant, NPC? npc)
+	{
+		Vector2 worldPos = new(migrant.TilePosition.X * 16 + 8, migrant.TilePosition.Y * 16);
+		int range = (npc is null ? 64 : 88) * 16;
+		bool nearPlayer = false;
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (!player.dead && Vector2.DistanceSquared(player.Center, worldPos) <= range * range)
+			{
+				nearPlayer = true;
+				break;
+			}
+		}
+
+		if (!nearPlayer)
+		{
+			DeactivateWildNpc(migrant, npc);
+			return;
+		}
+
+		if (npc is null)
+		{
+			if (!ResidentPhysics.TryStandOn(migrant.TilePosition.X, migrant.TilePosition.Y,
+				VillageResident.HitboxWidth, VillageResident.HitboxHeight, allowPlatforms: true, out Vector2 standBottom))
+			{
+				return;
+			}
+
+			float patrolLeft = Math.Max(40 * 16, standBottom.X - 18 * 16);
+			float patrolRight = Math.Min((Main.maxTilesX - 40) * 16, standBottom.X + 18 * 16);
+			int idx = NPC.NewNPC(new EntitySource_Misc("NaturalVillages"), (int)standBottom.X, (int)standBottom.Y,
+				ModContent.NPCType<VillageResident>(), ai0: patrolLeft, ai1: patrolRight, ai2: migrant.Direction, ai3: 0);
+			if (idx < 0 || idx >= Main.maxNPCs || Main.npc[idx].ModNPC is not VillageResident actor)
+			{
+				return;
+			}
+
+			migrant.Actor = actor;
+			actor.SetIdentity(0, 0, migrant.Biome, migrant.VisualSeed, townUpgraded: false, isWildResident: true);
+		}
+	}
+
+	private static void DeactivateWildNpc(WildMigrant migrant, NPC? npc)
+	{
+		migrant.Actor = null;
+		if (npc is null)
+		{
+			return;
+		}
+
+		npc.active = false;
+		if (Main.netMode == NetmodeID.Server)
+		{
+			NetMessage.SendData(MessageID.SyncNPC, number: npc.whoAmI);
+		}
+	}
+
+	private Village? FindLivingVillageContaining(Point tile)
+	{
+		foreach (Village village in villages)
+		{
+			if (!village.IsRuined && village.Territory.Contains(tile))
+			{
+				return village;
+			}
+		}
+
+		return null;
+	}
+
+	private bool IsInsideAnyLivingVillageTerritory(Point origin)
+	{
+		Rectangle plot = ForestHouse.PlotBounds(origin);
+		foreach (Village village in villages)
+		{
+			if (!village.IsRuined && village.Territory.Intersects(plot))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	internal bool FoundVillage(int id, VillageBiome biome, Point? site, StructureMap? structures)
+	{
+		if (site is not Point origin || !CanReserve(origin))
+		{
+			Mod.Logger.Info($"No safe {biome} village site found.");
+			return false;
+		}
+
 		structures?.AddProtectedStructure(ForestHouse.PlotBounds(origin), padding: 2);
-		Village village = new(id, underground);
-		AddHousehold(village, new Household(1, origin));
+		Village village = new(id, biome);
+		AddHousehold(village, new Household(1, origin, biome, biome, (byte)Main.rand.Next(256)));
 		villages.Add(village);
-		Mod.Logger.Info($"Village {id} settled at ({origin.X}, {origin.Y}), underground={underground}.");
+		if (id >= nextVillageId)
+		{
+			nextVillageId = id + 1;
+		}
+
+		Mod.Logger.Info($"Village {id} ({biome}) settled at ({origin.X}, {origin.Y}), underground={village.Underground}.");
+		return true;
 	}
 
 	private bool CanReserve(Point origin)
 	{
 		Rectangle candidate = ForestHouse.PlotBounds(origin);
 		candidate.Inflate(2, 2);
-		foreach (Rectangle reserved in plots)
+		foreach (Rectangle reserved in GetActivePlots())
 		{
 			if (candidate.Intersects(reserved))
 			{
@@ -765,6 +1527,44 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		return true;
+	}
+
+	private List<Rectangle> GetActivePlots()
+	{
+		List<Rectangle> active = [];
+		foreach (Village village in villages)
+		{
+			if (village.IsRuined)
+			{
+				continue;
+			}
+
+			foreach (Household household in village.Households)
+			{
+				active.Add(ForestHouse.PlotBounds(household.Origin));
+			}
+		}
+
+		return active;
+	}
+
+	private List<Rectangle> GetRuinedPlots()
+	{
+		List<Rectangle> ruined = [];
+		foreach (Village village in villages)
+		{
+			if (!village.IsRuined)
+			{
+				continue;
+			}
+
+			foreach (Household household in village.Households)
+			{
+				ruined.Add(ForestHouse.PlotBounds(household.Origin));
+			}
+		}
+
+		return ruined;
 	}
 
 	private void AddHousehold(Village village, Household household)
@@ -779,6 +1579,29 @@ public sealed class VillageSystem : ModSystem
 		}
 	}
 
+	private Household ReserveHouseholdForVillage(Village village, Point origin, byte visualSeed)
+	{
+		// Lock blueprint at construction start: if local biome spread differs from village biome, create a mixed style!
+		VillageBiome localBiome = VillageBiomeCatalog.DetectBiomeAt(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+		VillageBiome accentBiome = localBiome != village.Biome && VillageBiomeCatalog.Get(localBiome).Layer == VillageBiomeCatalog.Get(village.Biome).Layer
+			? localBiome
+			: village.Biome;
+		Household household = new(NextHouseholdId(village), origin, village.Biome, accentBiome, visualSeed);
+		AddHousehold(village, household);
+
+		// Check if expansion intrudes into another living village's alert territory -> triggers inter-village hostility.
+		Rectangle plot = ForestHouse.PlotBounds(origin);
+		foreach (Village other in villages)
+		{
+			if (other.Id != village.Id && !other.IsRuined && other.Territory.Intersects(plot))
+			{
+				MarkVillagesMutuallyHostile(village.Id, other.Id);
+			}
+		}
+
+		return household;
+	}
+
 	private void TryRecruitHousehold()
 	{
 		if (villages.Count == 0)
@@ -786,32 +1609,71 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
+		List<Rectangle> ruinedPlots = GetRuinedPlots();
 		int firstVillage = Main.rand.Next(villages.Count);
 		for (int i = 0; i < villages.Count; i++)
 		{
 			Village village = villages[(firstVillage + i) % villages.Count];
-			List<Point> anchors = [];
-			foreach (Household household in village.Households)
+			if (village.IsRuined)
 			{
-				if (!household.Revoked)
-				{
-					anchors.Add(new Point(household.Origin.X + ForestHouse.Width / 2,
-						household.Origin.Y + ForestHouse.Height / 2));
-				}
+				continue;
 			}
 
+			List<Point> anchors = GetActiveAnchorCenters(village);
 			if (anchors.Count == 0 || village.Occupied != anchors.Count)
 			{
 				continue;
 			}
 
-			if (ForestHouse.FindNewSite(anchors, village.Underground, CanReserve) is Point origin)
+			if (ForestHouse.FindNewSiteForBiome(anchors, village.Biome, CanReserve, null, ruinedPlots) is Point origin)
 			{
-				AddHousehold(village, new Household(NextHouseholdId(village), origin));
-				Mod.Logger.Info($"Village {village.Id} reserved a new home at ({origin.X}, {origin.Y}).");
+				ReserveHouseholdForVillage(village, origin, (byte)Main.rand.Next(256));
+				Mod.Logger.Info($"Village {village.Id} ({village.Biome}) reserved a new home at ({origin.X}, {origin.Y}).");
 				return;
 			}
 		}
+	}
+
+	private static List<Point> GetActiveAnchorCenters(Village village)
+	{
+		List<Point> anchors = [];
+		foreach (Household household in village.Households)
+		{
+			if (!household.Revoked)
+			{
+				anchors.Add(new Point(household.Origin.X + ForestHouse.Width / 2,
+					household.Origin.Y + ForestHouse.Height / 2));
+			}
+		}
+
+		return anchors;
+	}
+
+	private static List<Point> GetActiveHouseOrigins(Village village)
+	{
+		List<Point> origins = [];
+		foreach (Household household in village.Households)
+		{
+			if (!household.Revoked && household.Stage == HouseStage.Complete)
+			{
+				origins.Add(household.Origin);
+			}
+		}
+
+		return origins;
+	}
+
+	private static bool HasActiveOrdinary(Village village)
+	{
+		foreach (Household household in village.Households)
+		{
+			if (!household.Revoked && household.Occupied && household.Role == ResidentRole.Ordinary)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static int NextHouseholdId(Village village)
@@ -838,12 +1700,14 @@ public sealed class VillageSystem : ModSystem
 
 		household.TimeRemaining = RetryDelay;
 		Point origin = household.Origin;
-		if (!ForestHouse.CanAdvanceInSite(origin, household.Stage, village.Underground))
+		HouseBlueprint blueprint = new(household.PrimaryBiome, household.AccentBiome);
+		List<Rectangle> ruinedPlots = GetRuinedPlots();
+		if (!ForestHouse.CanAdvanceBlueprint(origin, household.Stage, blueprint, ruinedPlots))
 		{
 			return;
 		}
 
-		bool completed = ForestHouse.BuildSiteStage(origin, household.Stage, village.Underground);
+		bool completed = ForestHouse.BuildBlueprintStage(origin, household.Stage, blueprint, ruinedPlots);
 		if (Main.netMode == NetmodeID.Server)
 		{
 			NetMessage.SendTileSquare(-1, origin.X, origin.Y, ForestHouse.Width, ForestHouse.Height + ForestHouse.FoundationDepth);
@@ -854,12 +1718,45 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
-		Mod.Logger.Info($"Village {village.Id} finished {household.Stage} at ({origin.X}, {origin.Y}).");
+		Mod.Logger.Info($"Village {village.Id} ({village.Biome}) finished {household.Stage} at ({origin.X}, {origin.Y}).");
 		household.Stage++;
 		household.TimeRemaining = household.Stage == HouseStage.Complete ? 0 : StageDelay;
 		if (household.Stage == HouseStage.Complete)
 		{
+			TryConnectWithNearestHouse(village, household);
 			TryOccupy(village, household);
+		}
+	}
+
+	private static void TryConnectWithNearestHouse(Village village, Household newest)
+	{
+		if (village.Biome != VillageBiome.Ocean && !village.Underground)
+		{
+			return;
+		}
+
+		Point? nearest = null;
+		int bestDistSq = int.MaxValue;
+		foreach (Household other in village.Households)
+		{
+			if (other.Id == newest.Id || other.Revoked || other.Stage != HouseStage.Complete)
+			{
+				continue;
+			}
+
+			int dx = other.Origin.X - newest.Origin.X;
+			int dy = other.Origin.Y - newest.Origin.Y;
+			int distSq = dx * dx + dy * dy;
+			if (distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				nearest = other.Origin;
+			}
+		}
+
+		if (nearest is Point partner)
+		{
+			VillageFortification.TryConnectHouses(village.Biome, partner, newest.Origin);
 		}
 	}
 
@@ -868,12 +1765,98 @@ public sealed class VillageSystem : ModSystem
 		if (IsHomeUsable(household.Origin))
 		{
 			household.Occupied = true;
+			// Lock resident's outfit/gear style upon enrollment (reflects spread biome if house is mixed style).
+			household.ResidentStyle = household.AccentBiome;
 			village.Occupied++;
 			household.Role = ChooseRole(village);
-			Mod.Logger.Info($"Village {village.Id}, household {household.Id}: {household.Role}, {village.Occupied} occupied homes.");
-			if (village.Occupied == 10)
+			Mod.Logger.Info($"Village {village.Id}, household {household.Id}: {household.Role} ({household.ResidentStyle}), {village.Occupied} occupied homes.");
+			if (village.Occupied >= 10 && !village.IsTown)
 			{
+				village.IsTown = true;
 				Mod.Logger.Info($"Village {village.Id} became a town.");
+				BroadcastMessage("Mods.NaturalVillages.Messages.VillageBecameTown", new Color(140, 236, 168),
+					GetVillageDisplayName(village.Id, village.Biome));
+			}
+
+			RefillVacantRoles(village);
+		}
+	}
+
+	private static void RefillVacantRoles(Village village)
+	{
+		if (village.Occupied <= 2)
+		{
+			return;
+		}
+
+		int targetCombat = 0;
+		int targetLivelihood = 0;
+		int targetSpecial = 0;
+		for (int i = 1; i <= village.Occupied; i++)
+		{
+			switch (GetCareerTrack(i))
+			{
+				case CareerTrack.Combat:
+					targetCombat++;
+					break;
+				case CareerTrack.Livelihood:
+					targetLivelihood++;
+					break;
+				case CareerTrack.Special:
+					targetSpecial++;
+					break;
+			}
+		}
+
+		int currentCombat = 0;
+		int currentLivelihood = 0;
+		int currentSpecial = 0;
+		foreach (Household h in village.Households)
+		{
+			if (h.Revoked || !h.Occupied)
+			{
+				continue;
+			}
+
+			if (h.Role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier)
+			{
+				currentCombat++;
+			}
+			else if (IsLivelihood(h.Role))
+			{
+				currentLivelihood++;
+			}
+			else if (h.Role == ResidentRole.Hunter)
+			{
+				currentSpecial++;
+			}
+		}
+
+		foreach (Household h in village.Households)
+		{
+			if (h.Revoked || !h.Occupied || h.Role != ResidentRole.Ordinary)
+			{
+				continue;
+			}
+
+			if (currentSpecial < targetSpecial)
+			{
+				h.Role = ResidentRole.Hunter;
+				currentSpecial++;
+			}
+			else if (currentLivelihood < targetLivelihood)
+			{
+				h.Role = ChooseLivelihoodRole(village);
+				currentLivelihood++;
+			}
+			else if (currentCombat < targetCombat)
+			{
+				h.Role = ChooseCombatRole(village);
+				currentCombat++;
+			}
+			else
+			{
+				break;
 			}
 		}
 	}
@@ -881,26 +1864,25 @@ public sealed class VillageSystem : ModSystem
 	private static ResidentRole ChooseRole(Village village)
 	{
 		CareerTrack track = GetCareerTrack(village.Occupied);
-		if (track == CareerTrack.Special)
+		return track switch
 		{
-			return ResidentRole.Hunter;
-		}
+			CareerTrack.Special => ResidentRole.Hunter,
+			CareerTrack.Livelihood => ChooseLivelihoodRole(village),
+			CareerTrack.Ordinary => ResidentRole.Ordinary,
+			_ => ChooseCombatRole(village),
+		};
+	}
 
-		if (track == CareerTrack.Livelihood)
+	private static ResidentRole ChooseLivelihoodRole(Village village) =>
+		Main.rand.Next(village.Underground ? 3 : 2) switch
 		{
-			return Main.rand.Next(village.Underground ? 3 : 2) switch
-			{
-				0 => ResidentRole.Farmer,
-				1 => ResidentRole.Rancher,
-				_ => ResidentRole.Miner,
-			};
-		}
+			0 => ResidentRole.Farmer,
+			1 => ResidentRole.Rancher,
+			_ => ResidentRole.Miner,
+		};
 
-		if (track == CareerTrack.Ordinary)
-		{
-			return ResidentRole.Ordinary;
-		}
-
+	private static ResidentRole ChooseCombatRole(Village village)
+	{
 		int melee = 0;
 		int ranged = 0;
 		foreach (Household other in village.Households)
@@ -927,7 +1909,6 @@ public sealed class VillageSystem : ModSystem
 
 	private static CareerTrack GetCareerTrack(int household)
 	{
-		// The first twenty arrivals preserve the established twelve- and twenty-household proportions.
 		if (household <= 20)
 		{
 			return household switch
@@ -951,7 +1932,55 @@ public sealed class VillageSystem : ModSystem
 	private static bool IsLivelihood(ResidentRole role) =>
 		role is ResidentRole.Farmer or ResidentRole.Miner or ResidentRole.Rancher;
 
-	private static void UpdateResident(Village village, Household household)
+	private Vector2? FindExpeditionTarget(Village village)
+	{
+		Point center = village.Bounds.Center;
+		Vector2? best = null;
+		float bestDistSq = float.PositiveInfinity;
+
+		foreach (int enemyId in village.HostileVillages)
+		{
+			Village? enemy = FindVillage(enemyId);
+			if (enemy is null || enemy.IsRuined)
+			{
+				continue;
+			}
+
+			Point enemyCenter = enemy.Bounds.Center;
+			float dx = enemyCenter.X - center.X;
+			float dy = enemyCenter.Y - center.Y;
+			float distSq = dx * dx + dy * dy;
+			if (distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				best = new Vector2(enemyCenter.X * 16f + 8f, (enemyCenter.Y + 2) * 16f);
+			}
+		}
+
+		if (best.HasValue)
+		{
+			return best;
+		}
+
+		// If no rival village, march toward nearest active hostile player on Revenge Day.
+		Vector2 villagePos = new(center.X * 16f, center.Y * 16f);
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (!player.dead && village.HostilePlayers.Contains(player.name))
+			{
+				float distSq = Vector2.DistanceSquared(player.Center, villagePos);
+				if (distSq < bestDistSq)
+				{
+					bestDistSq = distSq;
+					best = player.Bottom;
+				}
+			}
+		}
+
+		return best;
+	}
+
+	private void UpdateResident(Village village, Household household, bool villageAtWar)
 	{
 		NPC? resident = household.GetResident();
 		if (household.Revoked)
@@ -987,7 +2016,8 @@ public sealed class VillageSystem : ModSystem
 			Rectangle revokedTiles = village.Territory;
 			Rectangle revokedPixels = new(revokedTiles.X * 16, revokedTiles.Y * 16,
 				revokedTiles.Width * 16, revokedTiles.Height * 16);
-			household.Actor!.SetIdentity(village.Id, household.Id);
+			household.Actor!.SetIdentity(village.Id, household.Id, household.ResidentStyle, household.VisualSeed, village.IsTown);
+			household.Actor!.SetMarchTarget(null);
 			household.Actor!.SetWork(household.Role, null, revokedPixels);
 			return;
 		}
@@ -1022,11 +2052,15 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
-		Vector2? work = Main.dayTime ? household.WorkTarget : null;
+		bool marchingSoldier = villageAtWar && household.Role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier;
+		Vector2? marchTarget = marchingSoldier ? FindExpeditionTarget(village) : null;
+		Vector2? work = Main.dayTime && !villageAtWar ? household.WorkTarget : null;
 		bool workingAtHome = work is Vector2 target && new Rectangle(origin.X, origin.Y, ForestHouse.Width, ForestHouse.Height)
 			.Contains((int)(target.X / 16), (int)(target.Y / 16));
+		// On Revenge Day: Soldiers march out, Hunters guard outdoors at home, Ordinary & Livelihood shelter indoors.
 		bool working = household.Role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier
-			|| Main.dayTime && (household.Role == ResidentRole.Hunter || work.HasValue && !workingAtHome);
+			|| (villageAtWar && household.Role == ResidentRole.Hunter)
+			|| (!villageAtWar && Main.dayTime && (household.Role == ResidentRole.Hunter || work.HasValue && !workingAtHome));
 		bool usableHome = indoorHome.HasValue && ForestHouse.IsHabitable(origin);
 		bool housed = !working && usableHome;
 		int workLeft = origin.X - ForestHouse.WorkAreaWidth + 1;
@@ -1055,10 +2089,17 @@ public sealed class VillageSystem : ModSystem
 		int lowestY = working
 			? household.Role == ResidentRole.Hunter && Main.dayTime
 				? Math.Min(Main.maxTilesY - 40, tiles.Bottom + VillageResident.HunterExtraDepthTiles)
-				: tiles.Bottom
+				: marchingSoldier
+					? Main.maxTilesY - 40
+					: tiles.Bottom
 			: origin.Y + ForestHouse.Height + ForestHouse.FoundationDepth;
 		bool keepingCurrentPosition = false;
-		if (destination is null && !housed)
+		if (marchingSoldier && resident is not null && resident.ai[3] == 0 && HasResidentClearance(resident.Bottom))
+		{
+			destination = resident.Bottom;
+			keepingCurrentPosition = true;
+		}
+		else if (destination is null && !housed)
 		{
 			if (resident is not null && resident.ai[3] == 0 && HasResidentClearance(resident.Bottom)
 				&& resident.Bottom.Y < lowestY * 16)
@@ -1104,11 +2145,11 @@ public sealed class VillageSystem : ModSystem
 		{
 			Rectangle housePixels = new(origin.X * 16, origin.Y * 16, ForestHouse.Width * 16, ForestHouse.Height * 16);
 			bool outsideHouse = housed && !housePixels.Contains((int)resident.Center.X, (int)resident.Center.Y);
-			bool blockedByOwnHouse = !housed && (rightExit
+			bool blockedByOwnHouse = !housed && !marchingSoldier && (rightExit
 				? resident.Center.X < (origin.X + ForestHouse.Width) * 16
 				: household.Role == ResidentRole.Rancher && resident.Center.X >= (origin.X + ForestHouse.Width) * 16);
 			if (resident.ai[3] != homeState || outsideHouse || blockedByOwnHouse || !HasResidentClearance(resident.Bottom)
-				|| (!housed && resident.Bottom.Y >= lowestY * 16))
+				|| (!housed && !marchingSoldier && resident.Bottom.Y >= lowestY * 16))
 			{
 				resident.Bottom = position;
 				resident.velocity = Vector2.Zero;
@@ -1136,7 +2177,9 @@ public sealed class VillageSystem : ModSystem
 		{
 			activeWork = null;
 		}
-		household.Actor!.SetIdentity(village.Id, household.Id);
+
+		household.Actor!.SetIdentity(village.Id, household.Id, household.ResidentStyle, household.VisualSeed, village.IsTown);
+		household.Actor!.SetMarchTarget(marchTarget);
 		household.Actor!.SetWork(household.Role, activeWork, pixels);
 	}
 
@@ -1308,12 +2351,39 @@ public sealed class VillageSystem : ModSystem
 		Special,
 	}
 
-	private sealed class Village(int id, bool underground)
+	private sealed class WildMigrant(Point tilePosition, VillageBiome biome, byte visualSeed, bool isPioneer, int direction)
+	{
+		internal Point TilePosition = tilePosition;
+		internal VillageBiome Biome { get; } = biome;
+		internal byte VisualSeed { get; } = visualSeed;
+		internal bool IsPioneer { get; } = isPioneer;
+		internal int Direction = direction;
+		internal VillageResident? Actor;
+
+		internal NPC? GetNpc()
+		{
+			if (Actor is not VillageResident actor)
+			{
+				return null;
+			}
+
+			NPC npc = actor.NPC;
+			return npc.active && npc.ModNPC == actor && Main.npc[npc.whoAmI] == npc ? npc : null;
+		}
+	}
+
+	private sealed class Village(int id, VillageBiome biome)
 	{
 		internal int Id { get; } = id;
-		internal bool Underground { get; } = underground;
+		internal VillageBiome Biome { get; } = biome;
+		internal bool Underground => VillageBiomeCatalog.IsUndergroundLayer(Biome);
+		internal bool IsTown;
+		internal int TownFortStage;
+		internal int FortRetryTicks;
+		internal bool IsRuined;
 		internal List<Household> Households { get; } = [];
 		internal HashSet<string> HostilePlayers { get; } = new(StringComparer.OrdinalIgnoreCase);
+		internal HashSet<int> HostileVillages { get; } = [];
 		internal Rectangle Bounds;
 		internal int Occupied;
 
@@ -1321,6 +2391,11 @@ public sealed class VillageSystem : ModSystem
 		{
 			get
 			{
+				if (IsRuined)
+				{
+					return Rectangle.Empty;
+				}
+
 				Rectangle territory = Bounds;
 				territory.Inflate(32, 16);
 				return territory;
@@ -1328,10 +2403,14 @@ public sealed class VillageSystem : ModSystem
 		}
 	}
 
-	private sealed class Household(int id, Point origin)
+	private sealed class Household(int id, Point origin, VillageBiome primaryBiome, VillageBiome accentBiome, byte visualSeed)
 	{
 		internal int Id { get; } = id;
 		internal Point Origin { get; } = origin;
+		internal VillageBiome PrimaryBiome { get; } = primaryBiome;
+		internal VillageBiome AccentBiome { get; } = accentBiome;
+		internal VillageBiome ResidentStyle = accentBiome;
+		internal byte VisualSeed { get; } = visualSeed;
 		internal HouseStage Stage;
 		internal bool Occupied;
 		internal bool Revoked;

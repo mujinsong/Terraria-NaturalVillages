@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
-using Taila.Content.NPCs;
+using NaturalVillages.Content.NPCs;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -9,7 +9,7 @@ using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 using Terraria.WorldBuilding;
 
-namespace Taila.Common.Systems;
+namespace NaturalVillages.Common.Systems;
 
 public sealed class VillageSystem : ModSystem
 {
@@ -604,7 +604,7 @@ public sealed class VillageSystem : ModSystem
 
 		if (resident is null)
 		{
-			int index = NPC.NewNPC(new EntitySource_Misc("TailaVillage"), (int)position.X, (int)position.Y,
+			int index = NPC.NewNPC(new EntitySource_Misc("NaturalVillages"), (int)position.X, (int)position.Y,
 				ModContent.NPCType<VillageResident>(), ai0: patrolLeft, ai1: patrolRight, ai2: 1, ai3: homeState);
 			if (index < 0 || index >= Main.maxNPCs || Main.npc[index].ModNPC is not VillageResident actor)
 			{

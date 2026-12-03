@@ -1,8 +1,8 @@
 /.toolchain/
 /bin/
 /obj/
-/Taila/bin/
-/Taila/obj/
+/NaturalVillages/bin/
+/NaturalVillages/obj/
 .vs/
 *.user
 *.tmod

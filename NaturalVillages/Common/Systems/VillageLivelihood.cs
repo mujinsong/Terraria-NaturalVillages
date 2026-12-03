@@ -8,7 +8,7 @@ using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 using Terraria.ObjectData;
 
-namespace Taila.Common.Systems;
+namespace NaturalVillages.Common.Systems;
 
 internal static class VillageLivelihood
 {
@@ -18,7 +18,7 @@ internal static class VillageLivelihood
 	private const int WorkerWidth = 18;
 	private const int WorkerHeight = 38;
 	private const string LegacyOutputChestName = "村民产出";
-	private const string OutputChestKey = "Mods.Taila.Containers.OutputChest";
+	private const string OutputChestKey = "Mods.NaturalVillages.Containers.OutputChest";
 
 	// Keep the array order stable because the index is persisted under "Herb" in world saves.
 	private static readonly (int PlaceStyle, int Harvest)[] Herbs =

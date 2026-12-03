@@ -3,7 +3,7 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
-namespace Taila.Common.Systems;
+namespace NaturalVillages.Common.Systems;
 
 internal static class ResidentPhysics
 {

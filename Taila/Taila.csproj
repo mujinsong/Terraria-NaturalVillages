@@ -1,8 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <Nullable>enable</Nullable>
-    <ExtraBuildModFlags Condition="'$(TAILA_TMODLOADER_SAVEDIR)' != ''">$(ExtraBuildModFlags) -tmlsavedirectory &quot;$(TAILA_TMODLOADER_SAVEDIR)&quot;</ExtraBuildModFlags>
-  </PropertyGroup>
-  <Import Project="$(TAILA_TMODLOADER_PATH)/tMLMod.targets" Condition="'$(TAILA_TMODLOADER_PATH)' != ''" />
-  <Import Project="../tModLoader.targets" Condition="'$(TAILA_TMODLOADER_PATH)' == ''" />
-</Project>

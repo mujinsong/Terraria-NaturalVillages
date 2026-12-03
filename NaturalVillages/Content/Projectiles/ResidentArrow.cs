@@ -4,7 +4,7 @@ using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Taila.Content.Projectiles;
+namespace NaturalVillages.Content.Projectiles;
 
 public sealed class ResidentArrow : ModProjectile
 {

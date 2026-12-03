@@ -6,7 +6,7 @@ using Terraria.ID;
 using Terraria.ObjectData;
 using Terraria.WorldBuilding;
 
-namespace Taila.Common.Systems;
+namespace NaturalVillages.Common.Systems;
 
 internal enum HouseStage
 {

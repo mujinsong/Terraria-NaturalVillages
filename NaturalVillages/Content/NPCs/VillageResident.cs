@@ -2,14 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Microsoft.Xna.Framework;
-using Taila.Common.Systems;
-using Taila.Content.Projectiles;
+using NaturalVillages.Common.Systems;
+using NaturalVillages.Content.Projectiles;
 using Terraria;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
 
-namespace Taila.Content.NPCs;
+namespace NaturalVillages.Content.NPCs;
 
 public sealed class VillageResident : ModNPC
 {

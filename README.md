@@ -2,7 +2,7 @@
 
 ![Natural Villages](docs/images/banner.jpg)
 
-> 内部 Mod 名为 `Taila`（保持不变以兼容已有存档）。配图为宣传插画，并非游戏内截图。
+> 内部 Mod 名为 `NaturalVillages`。配图为宣传插画，并非游戏内截图。
 
 一款面向 Terraria（tModLoader 1.4.4）的开源模组：在地表森林与地下洞穴中自然定居并逐户扩建的村落。居民在房屋落成后按人口比例分化为不同职业，自主进行农耕、采矿、圈养小动物、防卫与野外狩猎，村落与生产进度随世界持久化保存。
 
@@ -31,9 +31,9 @@ An open-source Terraria (tModLoader 1.4.4) mod that adds organic surface and und
 ## 项目结构 / Project Structure
 
 ```text
-Taila/
-├── Taila.csproj                 # tModLoader Mod 项目文件
-├── Taila.cs                     # Mod 入口类
+NaturalVillages/
+├── NaturalVillages.csproj       # tModLoader Mod 项目文件
+├── NaturalVillages.cs           # Mod 入口类
 ├── build.txt                    # Mod 元数据（名称、版本、源码打包与主页）
 ├── description.txt              # 模组浏览器简介（多语言）
 ├── description_workshop.txt     # Steam 创意工坊简介（BBCode，多语言，含配图）
@@ -50,15 +50,15 @@ Taila/
 │   ├── NPCs/VillageResident.png # 居民贴图
 │   └── Projectiles/ResidentArrow.cs
 └── Localization/
-    ├── de-DE_Mods.Taila.hjson
-    ├── en-US_Mods.Taila.hjson
-    ├── es-ES_Mods.Taila.hjson
-    ├── fr-FR_Mods.Taila.hjson
-    ├── it-IT_Mods.Taila.hjson
-    ├── pl-PL_Mods.Taila.hjson
-    ├── pt-BR_Mods.Taila.hjson
-    ├── ru-RU_Mods.Taila.hjson
-    └── zh-Hans_Mods.Taila.hjson
+    ├── de-DE_Mods.NaturalVillages.hjson
+    ├── en-US_Mods.NaturalVillages.hjson
+    ├── es-ES_Mods.NaturalVillages.hjson
+    ├── fr-FR_Mods.NaturalVillages.hjson
+    ├── it-IT_Mods.NaturalVillages.hjson
+    ├── pl-PL_Mods.NaturalVillages.hjson
+    ├── pt-BR_Mods.NaturalVillages.hjson
+    ├── ru-RU_Mods.NaturalVillages.hjson
+    └── zh-Hans_Mods.NaturalVillages.hjson
 ```
 
 ---
@@ -67,14 +67,14 @@ Taila/
 
 ### 方式一：通过 tModLoader 游戏内构建（推荐）
 1. 安装 Terraria、对应版本的 tModLoader（1.4.4）及匹配的 .NET 8 SDK。
-2. 将本仓库中的 `Taila/` 目录复制到本地 tModLoader 的 `ModSources/` 目录（可在游戏内 **Workshop → Develop Mods → Open Sources** 打开）。
+2. 将本仓库中的 `NaturalVillages/` 目录复制到本地 tModLoader 的 `ModSources/` 目录（可在游戏内 **Workshop → Develop Mods → Open Sources** 打开）。
 3. 在 **Develop Mods** 中点击 **Build + Reload** 即可打包并加载游玩。
 
 ### 方式二：命令行构建
-在配置好 `TAILA_TMODLOADER_PATH`（指向 tModLoader 安装目录，或将 `Taila/` 放在 `ModSources/` 下使 `../tModLoader.targets` 可解析）后，在 `Taila/` 目录运行：
+将 `NaturalVillages/` 放在 `ModSources/` 下使 `../tModLoader.targets` 可解析（或通过 `-p:TModLoaderPath=<tModLoader目录>` 指定路径），然后在 `NaturalVillages/` 目录运行：
 
 ```bash
-dotnet build
+dotnet build -c Release
 ```
 
 ---

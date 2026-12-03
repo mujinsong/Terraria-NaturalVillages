@@ -1,4 +1,4 @@
-namespace Taila.Common.Systems;
+namespace NaturalVillages.Common.Systems;
 
 public enum ResidentRole
 {

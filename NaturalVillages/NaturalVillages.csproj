@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <TModLoaderPath Condition="'$(TModLoaderPath)' == ''">$(TAILA_TMODLOADER_PATH)</TModLoaderPath>
+    <TModLoaderSaveDir Condition="'$(TModLoaderSaveDir)' == ''">$(TAILA_TMODLOADER_SAVEDIR)</TModLoaderSaveDir>
+    <ExtraBuildModFlags Condition="'$(TModLoaderSaveDir)' != ''">$(ExtraBuildModFlags) -tmlsavedirectory &quot;$(TModLoaderSaveDir)&quot;</ExtraBuildModFlags>
+  </PropertyGroup>
+  <Import Project="$(TModLoaderPath)/tMLMod.targets" Condition="'$(TModLoaderPath)' != ''" />
+  <Import Project="../tModLoader.targets" Condition="'$(TModLoaderPath)' == ''" />
+</Project>

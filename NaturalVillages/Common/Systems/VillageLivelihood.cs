@@ -596,9 +596,12 @@ internal static class VillageLivelihood
 	{
 		Tile ore = Main.tile[x, y];
 		item = OreItem(ore.TileType);
+		Rectangle oreRect = new(x, y, 1, 1);
 		if (!ore.HasUnactuatedTile || item == ItemID.None || !IsUnmarked(ore)
 			|| VillageOreHistory.PlayerOre.Contains(new Point(x, y))
-			|| PlayerIn(new Rectangle(x, y, 1, 1)))
+			|| VillageBiomeCatalog.IsProtectedStructureNear(oreRect, margin: 2)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, oreRect, padding: 0)
+			|| PlayerIn(oreRect))
 		{
 			return false;
 		}
@@ -930,6 +933,13 @@ internal static class VillageLivelihood
 			return false;
 		}
 
+		Rectangle tileRect = new(x, y, 1, 1);
+		if (VillageBiomeCatalog.IsProtectedStructureNear(tileRect, margin: 0)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, tileRect, padding: 0))
+		{
+			return false;
+		}
+
 		WorldGen.KillTile(x, y, noItem: true);
 		if (Main.tile[x, y].HasTile)
 		{
@@ -1045,7 +1055,9 @@ internal static class VillageLivelihood
 		}
 
 		Tile floorTorch = Main.tile[torchX, torchY];
-		if (!floorTorch.HasUnactuatedTile || floorTorch.TileType != TileID.Torches || !IsUnmarked(floorTorch))
+		if (!floorTorch.HasUnactuatedTile || floorTorch.TileType != TileID.Torches
+			|| floorTorch.TileFrameY != 0 || !IsUnmarked(floorTorch)
+			|| VillageOreHistory.HasPlayerTile(torchX, torchY))
 		{
 			return false;
 		}

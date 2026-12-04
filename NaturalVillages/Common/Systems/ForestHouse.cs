@@ -216,7 +216,7 @@ internal static class ForestHouse
 		}
 
 		int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 180);
-		int ground = FindSurface(column, firstY, surface);
+		int ground = FindSurface(column, firstY, surface, ruinedHouses);
 		if (ground < 0)
 		{
 			return null;
@@ -247,7 +247,7 @@ internal static class ForestHouse
 			}
 
 			int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 180);
-			int ground = FindSurface(x, firstY, surface);
+			int ground = FindSurface(x, firstY, surface, ruinedHouses);
 			if (ground < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, ground], biome))
 			{
 				continue;
@@ -299,7 +299,7 @@ internal static class ForestHouse
 		}
 
 		int firstY = Math.Max(20 + Height + MaximumRelief + 2, surface - 160);
-		int ground = FindSurface(center, firstY, surface + 35);
+		int ground = FindSurface(center, firstY, surface + 35, ruinedHouses);
 		if (ground < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[center, ground], VillageBiome.Ocean))
 		{
 			return null;
@@ -324,7 +324,7 @@ internal static class ForestHouse
 		int lowestSeabed = ground;
 		for (int x = left - WorkAreaWidth; x < left + Width; x++)
 		{
-			int colGround = FindSurface(x, ground - MaximumRelief, ground + OceanStiltDepth);
+			int colGround = FindSurface(x, ground - MaximumRelief, ground + OceanStiltDepth, ruinedHouses);
 			if (colGround < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, colGround], VillageBiome.Ocean))
 			{
 				return null;
@@ -433,7 +433,7 @@ internal static class ForestHouse
 			return null;
 		}
 
-		int ground = FindSurface(center, firstY, surface);
+		int ground = FindSurface(center, firstY, surface, ruinedHouses);
 		return ground < 0 ? null : FindSiteAboveGround(center, ground, biome, canReserve, structures, ruinedHouses);
 	}
 
@@ -493,7 +493,7 @@ internal static class ForestHouse
 		int lowest = ground;
 		for (int x = left - WorkAreaWidth; x < left + Width; x++)
 		{
-			int groundY = FindSurface(x, ground - MaximumRelief, ground + MaximumRelief);
+			int groundY = FindSurface(x, ground - MaximumRelief, ground + MaximumRelief, ruinedHouses);
 			if (groundY < 0 || !VillageBiomeCatalog.IsGroundForBiome(Main.tile[x, groundY], biome))
 			{
 				return null;
@@ -524,14 +524,15 @@ internal static class ForestHouse
 		return null;
 	}
 
-	private static int FindSurface(int x, int firstY, int lastY)
+	private static int FindSurface(int x, int firstY, int lastY, IReadOnlyList<RuinedHouse>? ruinedHouses = null)
 	{
 		int start = Math.Max(10, firstY);
 		int end = Math.Min(Main.maxTilesY - 10, lastY);
 		for (int y = start; y <= end; y++)
 		{
 			Tile tile = Main.tile[x, y];
-			if (tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType])
+			if (tile.HasUnactuatedTile && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType]
+				&& !IsRemovableRuinTile(x, y, ruinedHouses))
 			{
 				return y;
 			}
@@ -733,6 +734,13 @@ internal static class ForestHouse
 	internal static bool CanAdvanceBlueprint(Point origin, HouseStage stage, HouseBlueprint blueprint,
 		IReadOnlyList<RuinedHouse>? ruinedHouses = null)
 	{
+		Rectangle plot = PlotBounds(origin);
+		if (VillageBiomeCatalog.IsProtectedStructureNear(plot)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, plot, padding: 2))
+		{
+			return false;
+		}
+
 		VillageBiome biome = blueprint.Primary;
 		bool trimGrowth = !VillageBiomeCatalog.IsUndergroundLayer(biome);
 		if (!HasFoundation(origin, blueprint)
@@ -805,8 +813,8 @@ internal static class ForestHouse
 		IReadOnlyList<RuinedHouse>? ruinedHouses = null) => stage switch
 	{
 		HouseStage.Frame => BuildFrame(origin, blueprint, ruinedHouses),
-		HouseStage.Walls => BuildWalls(origin, blueprint),
-		HouseStage.Furnishings => BuildFurnishings(origin, blueprint),
+		HouseStage.Walls => BuildWalls(origin, blueprint, ruinedHouses),
+		HouseStage.Furnishings => BuildFurnishings(origin, blueprint, ruinedHouses),
 		_ => false,
 	};
 
@@ -955,8 +963,13 @@ internal static class ForestHouse
 		return false;
 	}
 
-	private static bool BuildWalls(Point origin, HouseBlueprint blueprint)
+	private static bool BuildWalls(Point origin, HouseBlueprint blueprint, IReadOnlyList<RuinedHouse>? ruinedHouses)
 	{
+		if (!CanAdvanceBlueprint(origin, HouseStage.Walls, blueprint, ruinedHouses))
+		{
+			return false;
+		}
+
 		using (VillageOreHistory.BeginVillagePlacement())
 		{
 			for (int y = 1; y < Height - 1; y++)
@@ -998,8 +1011,13 @@ internal static class ForestHouse
 		return true;
 	}
 
-	private static bool BuildFurnishings(Point origin, HouseBlueprint blueprint)
+	private static bool BuildFurnishings(Point origin, HouseBlueprint blueprint, IReadOnlyList<RuinedHouse>? ruinedHouses)
 	{
+		if (!CanAdvanceBlueprint(origin, HouseStage.Furnishings, blueprint, ruinedHouses))
+		{
+			return false;
+		}
+
 		bool doorOpen = !GetOpenDoorBounds(origin).IsEmpty;
 		using (VillageOreHistory.BeginVillagePlacement())
 		{

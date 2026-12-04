@@ -48,6 +48,7 @@ public sealed class VillageResident : ModNPC
 	private int attackPlayer = -1;
 	private int personalHostileVillageId;
 	private int lastAttackerVillageId;
+	private bool lastHitByEnemyVillage;
 	private int targetSearchDelay;
 	private int attackDelay;
 	private int jumpDelay;
@@ -136,23 +137,48 @@ public sealed class VillageResident : ModNPC
 
 	public override void OnHitByItem(Player player, Item item, NPC.HitInfo hit, int damageDone)
 	{
-		if (Main.netMode != NetmodeID.MultiplayerClient && villageId > 0)
-		{
-			VillageSystem.MarkVillageHostileById(villageId, player);
-		}
-
+		lastHitByEnemyVillage = false;
 		targetSearchDelay = 0;
+		if (villageId > 0)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				if (player.whoAmI == Main.myPlayer)
+				{
+					VillageSystem.RequestMarkVillageHostile(NPC.whoAmI, villageId);
+				}
+			}
+			else
+			{
+				VillageSystem.MarkVillageHostileById(villageId, player);
+			}
+		}
 	}
 
 	public override void OnHitByProjectile(Projectile projectile, NPC.HitInfo hit, int damageDone)
 	{
-		if (Main.netMode != NetmodeID.MultiplayerClient)
+		if (projectile.type == ModContent.ProjectileType<ResidentArrow>() && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
 		{
-			if (projectile.type == ModContent.ProjectileType<ResidentArrow>() && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
+			if (Main.netMode != NetmodeID.MultiplayerClient)
 			{
 				RecordCrossVillageHit((int)projectile.ai[0]);
 			}
-			else if (villageId > 0 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+
+			return;
+		}
+
+		lastHitByEnemyVillage = false;
+		targetSearchDelay = 0;
+		if (villageId > 0 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				if (projectile.owner == Main.myPlayer)
+				{
+					VillageSystem.RequestMarkVillageHostile(NPC.whoAmI, villageId);
+				}
+			}
+			else
 			{
 				Player owner = Main.player[projectile.owner];
 				if (owner.active)
@@ -161,8 +187,6 @@ public sealed class VillageResident : ModNPC
 				}
 			}
 		}
-
-		targetSearchDelay = 0;
 	}
 
 	internal void RecordCrossVillageHit(int attackerVillageId)
@@ -173,6 +197,7 @@ public sealed class VillageResident : ModNPC
 		}
 
 		lastAttackerVillageId = attackerVillageId;
+		lastHitByEnemyVillage = true;
 		// Non-lethal cross-village clash records personal hostility first; fatal blow escalates in OnKill.
 		if (personalHostileVillageId != attackerVillageId)
 		{
@@ -183,6 +208,12 @@ public sealed class VillageResident : ModNPC
 		targetSearchDelay = 0;
 	}
 
+	internal void ClearEnemyVillageAttribution()
+	{
+		lastHitByEnemyVillage = false;
+		targetSearchDelay = 0;
+	}
+
 	public override void OnKill()
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -190,14 +221,15 @@ public sealed class VillageResident : ModNPC
 			return;
 		}
 
-		if (villageId > 0 && lastAttackerVillageId > 0 && lastAttackerVillageId != villageId)
+		bool killedByEnemyVillage = lastHitByEnemyVillage && lastAttackerVillageId > 0 && lastAttackerVillageId != villageId;
+		if (killedByEnemyVillage)
 		{
 			VillageSystem.MarkVillagesMutuallyHostile(villageId, lastAttackerVillageId);
 		}
 
 		if (villageId > 0 && householdId > 0)
 		{
-			VillageSystem.OnResidentKilled(villageId, householdId);
+			VillageSystem.OnResidentKilledInCombat(villageId, householdId, killedByEnemyVillage);
 		}
 	}
 
@@ -330,7 +362,14 @@ public sealed class VillageResident : ModNPC
 		writer.Write(territory.Y);
 		writer.Write(territory.Width);
 		writer.Write(territory.Height);
-		Vector2? destination = marchTarget ?? (!workBlocked ? workTarget : null) ?? huntTarget;
+		writer.Write(marchTarget.HasValue);
+		if (marchTarget is Vector2 marchPoint)
+		{
+			writer.Write(marchPoint.X);
+			writer.Write(marchPoint.Y);
+		}
+
+		Vector2? destination = (!workBlocked ? workTarget : null) ?? huntTarget;
 		writer.Write(destination.HasValue);
 		if (destination is Vector2 target)
 		{
@@ -353,6 +392,7 @@ public sealed class VillageResident : ModNPC
 		attackPlayer = reader.ReadInt32();
 		personalHostileVillageId = reader.ReadInt32();
 		territory = new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+		marchTarget = reader.ReadBoolean() ? new Vector2(reader.ReadSingle(), reader.ReadSingle()) : null;
 		Vector2? receivedWork = reader.ReadBoolean() ? new Vector2(reader.ReadSingle(), reader.ReadSingle()) : null;
 		ApplyGearStats();
 		if (workTarget != receivedWork || (receivedWork.HasValue && workBlocked))

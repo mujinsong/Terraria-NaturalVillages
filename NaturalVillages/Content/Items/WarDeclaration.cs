@@ -126,20 +126,51 @@ public sealed class WarDeclaration : ModItem
 			return true;
 		}
 
-		if (RecordedWorldId <= 0 || RecordedWorldId != Main.worldID
-			|| string.IsNullOrWhiteSpace(RecordedWorldUid) || RecordedWorldUid != VillageSystem.GetCurrentWorldUid())
-		{
-			NotifyInvalid(player);
-			return true;
-		}
-
+		bool missingWorldBinding = RecordedWorldId <= 0 || string.IsNullOrWhiteSpace(RecordedWorldUid);
 		if (resident.VillageId == RecordedVillageId)
 		{
+			if (missingWorldBinding)
+			{
+				if (!VillageSystem.IsVillageActiveForDiplomacy(resident.VillageId, out VillageBiome activeBiome)
+					|| activeBiome != RecordedVillageBiome)
+				{
+					NotifyInvalid(player);
+					return true;
+				}
+
+				RecordedWorldId = Main.worldID;
+				RecordedWorldUid = VillageSystem.GetCurrentWorldUid();
+				if (Main.netMode == NetmodeID.MultiplayerClient && player.whoAmI == Main.myPlayer)
+				{
+					NetMessage.SendData(MessageID.SyncEquipment, -1, -1, null, player.whoAmI, player.selectedItem);
+				}
+
+				if (Main.netMode != NetmodeID.Server && player.whoAmI == Main.myPlayer)
+				{
+					string villageName = VillageSystem.GetVillageDisplayName(RecordedVillageId, RecordedVillageBiome);
+					Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.WarDeclarationRecorded", villageName), 255, 220, 110);
+				}
+
+				return true;
+			}
+
+			if (RecordedWorldId != Main.worldID || RecordedWorldUid != VillageSystem.GetCurrentWorldUid())
+			{
+				NotifyInvalid(player);
+				return true;
+			}
+
 			if (Main.netMode != NetmodeID.Server && player.whoAmI == Main.myPlayer)
 			{
 				Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.WarDeclarationSameVillage"), 255, 220, 110);
 			}
 
+			return true;
+		}
+
+		if (missingWorldBinding || RecordedWorldId != Main.worldID || RecordedWorldUid != VillageSystem.GetCurrentWorldUid())
+		{
+			NotifyInvalid(player);
 			return true;
 		}
 

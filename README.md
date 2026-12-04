@@ -2,7 +2,7 @@
 
 ![Natural Villages](docs/images/banner.jpg)
 
-> 内部 Mod 名为 `NaturalVillages`（当前版本 `0.3.2`）。配图为宣传插画，并非游戏内截图。  
+> 内部 Mod 名为 `NaturalVillages`（当前版本 `0.3.3`）。配图为宣传插画，并非游戏内截图。  
 > 详细机制与架构文档：[开发文档](docs/DEVELOPMENT.md) · [设计规格与进度](docs/VILLAGE_DESIGN.md)
 
 一款面向 Terraria（tModLoader 1.4.4）的开源模组：在地表森林与地下洞穴中自然定居并逐户扩建的村落。居民在房屋落成后按人口比例分化为不同职业，自主进行农耕、采矿、圈养小动物、防卫与野外狩猎，村落与生产进度随世界持久化保存。

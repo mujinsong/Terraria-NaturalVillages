@@ -45,8 +45,17 @@ internal static class VillageFortification
 
 		int deckY = Math.Min(leftHouse.Y + ForestHouse.Height - 1, rightHouse.Y + ForestHouse.Height - 1);
 		Rectangle deckArea = new(startX, deckY - 3, span, 5);
-		if (!WorldGen.InWorld(deckArea.Left, deckArea.Top, 8) || !WorldGen.InWorld(deckArea.Right, deckArea.Bottom, 8)
-			|| VillageBiomeCatalog.IsProtectedStructureNear(deckArea)
+		if (!WorldGen.InWorld(deckArea.Left, deckArea.Top, 8) || !WorldGen.InWorld(deckArea.Right, deckArea.Bottom, 8))
+		{
+			return false;
+		}
+
+		if (IsOceanPierAlreadyPassable(startX, endX, deckY))
+		{
+			return true;
+		}
+
+		if (VillageBiomeCatalog.IsProtectedStructureNear(deckArea)
 			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, deckArea, padding: 2)
 			|| HasPlayerIn(deckArea))
 		{
@@ -143,6 +152,11 @@ internal static class VillageFortification
 
 		ReadOnlySpan<int> shifts = [0, -2, 2, -4, 4];
 		int[] pathY = new int[span];
+		if (IsUndergroundConnectorAlreadyPassable(startX, leftFloor, rightFloor, shifts, pathY))
+		{
+			return true;
+		}
+
 		bool foundValidPath = false;
 		foreach (int shift in shifts)
 		{
@@ -200,6 +214,92 @@ internal static class VillageFortification
 		if (changed)
 		{
 			SyncArea(new Rectangle(startX, minY - 1, span, maxY - minY + 3));
+		}
+
+		return true;
+	}
+
+	private static bool IsOceanPierAlreadyPassable(int startX, int endX, int deckY)
+	{
+		int prevWalkY = deckY;
+		for (int x = startX; x <= endX; x++)
+		{
+			int walkY = -1;
+			for (int dy = -1; dy <= 1; dy++)
+			{
+				int y = deckY + dy;
+				if (!WorldGen.InWorld(x, y - 3, 2) || Math.Abs(y - prevWalkY) > 1)
+				{
+					continue;
+				}
+
+				if (HasWalkablePassableColumn(x, y))
+				{
+					walkY = y;
+					break;
+				}
+			}
+
+			if (walkY < 0)
+			{
+				return false;
+			}
+
+			prevWalkY = walkY;
+		}
+
+		return true;
+	}
+
+	private static bool IsUndergroundConnectorAlreadyPassable(int startX, int leftFloor, int rightFloor,
+		ReadOnlySpan<int> shifts, int[] pathY)
+	{
+		foreach (int shift in shifts)
+		{
+			if (!BuildConnectorProfile(leftFloor, rightFloor, shift, pathY))
+			{
+				continue;
+			}
+
+			bool passable = true;
+			for (int i = 0; i < pathY.Length; i++)
+			{
+				if (!HasWalkablePassableColumn(startX + i, pathY[i]))
+				{
+					passable = false;
+					break;
+				}
+			}
+
+			if (passable)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool HasWalkablePassableColumn(int x, int walkY)
+	{
+		if (!WorldGen.InWorld(x, walkY - 3, 2))
+		{
+			return false;
+		}
+
+		Tile floor = Main.tile[x, walkY];
+		if (!floor.HasUnactuatedTile || (!WorldGen.SolidOrSlopedTile(floor) && !TileID.Sets.Platforms[floor.TileType]))
+		{
+			return false;
+		}
+
+		for (int dy = 1; dy <= 3; dy++)
+		{
+			Tile air = Main.tile[x, walkY - dy];
+			if (air.LiquidAmount != 0 || (air.HasTile && WorldGen.SolidOrSlopedTile(air)))
+			{
+				return false;
+			}
 		}
 
 		return true;

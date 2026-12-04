@@ -342,6 +342,133 @@ internal static class VillageBiomeCatalog
 		};
 	}
 
+	internal static bool IsConstructionGroundForBlueprint(Tile tile, HouseBlueprint blueprint)
+	{
+		if (IsGroundForBiome(tile, blueprint.Primary) || IsGroundForBiome(tile, blueprint.Accent))
+		{
+			return true;
+		}
+
+		if (!tile.HasUnactuatedTile)
+		{
+			return false;
+		}
+
+		ushort type = tile.TileType;
+		return blueprint.Primary switch
+		{
+			VillageBiome.Forest => type is TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass,
+			VillageBiome.Cave or VillageBiome.Granite or VillageBiome.Marble =>
+				type is TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone,
+			VillageBiome.Desert or VillageBiome.Ocean =>
+				type is TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand
+					or TileID.CorruptHardenedSand or TileID.CrimsonHardenedSand or TileID.HallowHardenedSand
+					or TileID.CorruptSandstone or TileID.CrimsonSandstone or TileID.HallowSandstone,
+			VillageBiome.Oasis =>
+				type is TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass
+					or TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand
+					or TileID.CorruptHardenedSand or TileID.CrimsonHardenedSand or TileID.HallowHardenedSand
+					or TileID.CorruptSandstone or TileID.CrimsonSandstone or TileID.HallowSandstone,
+			VillageBiome.Snow or VillageBiome.UndergroundSnow =>
+				type is TileID.CorruptIce or TileID.FleshIce or TileID.HallowedIce,
+			VillageBiome.Jungle or VillageBiome.UndergroundJungle =>
+				type is TileID.CorruptJungleGrass or TileID.CrimsonJungleGrass or TileID.MushroomGrass,
+			VillageBiome.Graveyard =>
+				type is TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone
+					or TileID.Ebonsand or TileID.Crimsand or TileID.Pearlsand
+					or TileID.CorruptHardenedSand or TileID.CrimsonHardenedSand or TileID.HallowHardenedSand
+					or TileID.CorruptSandstone or TileID.CrimsonSandstone or TileID.HallowSandstone,
+			_ => false,
+		};
+	}
+
+	internal static bool IsConstructionBackgroundForBlueprint(Tile tile, HouseBlueprint blueprint)
+	{
+		if (IsBackgroundForBiome(tile, blueprint.Primary) || IsBackgroundForBiome(tile, blueprint.Accent))
+		{
+			return true;
+		}
+
+		if (blueprint.Primary is VillageBiome.Desert or VillageBiome.Oasis)
+		{
+			return tile.WallType is WallID.CorruptSandstone or WallID.CrimsonSandstone or WallID.HallowSandstone
+				or WallID.CorruptHardenedSand or WallID.CrimsonHardenedSand or WallID.HallowHardenedSand;
+		}
+
+		return false;
+	}
+
+	internal static VillageBiome DetectPlotAccentBiome(Point origin, VillageBiome primaryBiome)
+	{
+		VillageLayer primaryLayer = Get(primaryBiome).Layer;
+		VillageBiome localBiome = DetectBiomeAt(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+		if (localBiome != primaryBiome && Get(localBiome).Layer == primaryLayer)
+		{
+			return localBiome;
+		}
+
+		int corrupt = 0;
+		int crimson = 0;
+		int hallow = 0;
+		int firstY = origin.Y + ForestHouse.Height;
+		int endY = Math.Min(Main.maxTilesY - 8, firstY + ForestHouse.FoundationDepth);
+		for (int x = origin.X; x < origin.X + ForestHouse.Width; x++)
+		{
+			if (!WorldGen.InWorld(x, firstY, 4))
+			{
+				continue;
+			}
+
+			for (int y = firstY; y < endY; y++)
+			{
+				Tile tile = Main.tile[x, y];
+				if (!tile.HasUnactuatedTile || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])
+				{
+					continue;
+				}
+
+				switch (tile.TileType)
+				{
+					case TileID.CorruptGrass or TileID.Ebonstone or TileID.Ebonsand or TileID.CorruptHardenedSand
+						or TileID.CorruptSandstone or TileID.CorruptIce or TileID.CorruptJungleGrass:
+						corrupt++;
+						break;
+					case TileID.CrimsonGrass or TileID.Crimstone or TileID.Crimsand or TileID.CrimsonHardenedSand
+						or TileID.CrimsonSandstone or TileID.FleshIce or TileID.CrimsonJungleGrass:
+						crimson++;
+						break;
+					case TileID.HallowedGrass or TileID.Pearlstone or TileID.Pearlsand or TileID.HallowHardenedSand
+						or TileID.HallowSandstone or TileID.HallowedIce:
+						hallow++;
+						break;
+				}
+
+				break;
+			}
+		}
+
+		int threshold = ForestHouse.Width / 2;
+		if (corrupt >= threshold)
+		{
+			VillageBiome spread = primaryLayer == VillageLayer.Underground ? VillageBiome.UndergroundCorruption : VillageBiome.Corruption;
+			return Get(spread).Layer == primaryLayer ? spread : primaryBiome;
+		}
+
+		if (crimson >= threshold)
+		{
+			VillageBiome spread = primaryLayer == VillageLayer.Underground ? VillageBiome.UndergroundCrimson : VillageBiome.Crimson;
+			return Get(spread).Layer == primaryLayer ? spread : primaryBiome;
+		}
+
+		if (hallow >= threshold)
+		{
+			VillageBiome spread = primaryLayer == VillageLayer.Underground ? VillageBiome.UndergroundHallow : VillageBiome.Hallow;
+			return Get(spread).Layer == primaryLayer ? spread : primaryBiome;
+		}
+
+		return primaryBiome;
+	}
+
 	internal static bool IsBackgroundForBiome(Tile tile, VillageBiome biome)
 	{
 		if (tile.WallType == WallID.None)

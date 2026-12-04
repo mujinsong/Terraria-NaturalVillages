@@ -1,7 +1,7 @@
 # Natural Villages（自然村落）开发文档
 
-> 内部 Mod 名：`NaturalVillages` ｜ 当前版本：`0.3.0` ｜ 目标平台：Terraria / tModLoader `1.4.4`（.NET 8）  
-> 相关文档：[设计规格与实现进度](VILLAGE_DESIGN.md) · [项目说明](../README.md) · [仓库规范](../AGENTS.md)
+> 内部 Mod 名：`NaturalVillages` ｜ 当前版本：`0.3.1` ｜ 目标平台：Terraria / tModLoader `1.4.4`（.NET 8）  
+> 相关文档：[设计规格与实现进度](VILLAGE_DESIGN.md) · [问题跟踪与修复记录](KNOWN_ISSUES.md) · [项目说明](../README.md) · [仓库规范](../AGENTS.md)
 
 本文档面向本项目的开发者与二次创作者，完整梳理模组的架构划分、全部道具/图块/NPC/弹幕清单、20 种生态村落与混合风格、野生居民与升镇要塞、两村敌对与复仇日出征、联机同步协议、存档数据结构以及构建测试规范。
 
@@ -15,7 +15,7 @@
 NaturalVillages/
 ├── NaturalVillages.cs                  # Mod 主入口：转发自定义网络包（HandlePacket）
 ├── NaturalVillages.csproj              # MSBuild 项目：支持 TModLoaderPath / TAILA_TMODLOADER_PATH
-├── build.txt                           # 版本（0.3.0）、作者、源码打包与 buildIgnore 配置
+├── build.txt                           # 版本（0.3.1）、作者、源码打包与 buildIgnore 配置
 ├── Common/
 │   ├── Players/
 │   │   └── VillagePlayer.cs            # 玩家级状态：掠村令/臭虫剑权限、提示冷却、入服同步请求
@@ -128,7 +128,7 @@ flowchart TD
 
 1. **初始定居与生态保护（`ForestHouse` & `VillageBiomeCatalog`）**
    - 开图时保证先勘探地表森林（`Id = 1`）与普通地下洞穴（`Id = 2`），同时遍历全部 20 种生态，为每种在当前世界实际存在且有安全空地的生态生成 1 名初始野生居民。
-   - **受保护结构避让**：所有选址与地下施工路径均通过 `IsProtectedStructureNear(..., margin = 6)` 严格避开**地牢**（蓝/绿/粉地牢砖及墙）、**蜂巢**（蜂巢/松脆蜂蜜块）、**丛林神庙**（丛林蜥蜴砖）与**沙漠金字塔**（天然砂岩砖+砂岩砖墙）及其出入口。
+   - **受保护结构避让**：所有选址与地下施工路径均通过 `IsProtectedStructureNear(..., margin = 6)` 严格避开**地牢**（蓝/绿/粉地牢砖及墙）、**蜂巢**（蜂巢/松脆蜂蜜块）、**丛林神庙**（丛林蜥蜴砖）与**沙漠金字塔**（天然砂岩砖+砂岩砖墙）及其出入口；同时通过 `On_StructureMap.AddProtectedStructure` 与 `ProtectedStructures` 存档持久化外部世界生成保护区记录，确保扩建与重载后仍严格避开他模组或世界生成预留的空地。
    - **海洋高脚屋与栈桥**：海洋村落允许在浅海上方抬高建屋，棕榈木桩穿过海水直抵海底；新屋落成后 `VillageFortification.TryConnectHouses` 自动在邻屋之间架设带护栏和木桩的栈桥。
    - **地下洞室连接**：地下村落新屋落成后，自动在相邻房屋间修建安全平台桥或短隧道（遇到液体、电路、箱子或受保护结构时自动放弃）。
 
@@ -138,8 +138,8 @@ flowchart TD
      - 若村落周边发生群系蔓延（例如沙漠村被猩红蔓延），新一轮扩建的房屋会沿用原村落 `PrimaryBiome` 的平顶与地板（如光滑砂岩），同时以蔓延群系 `AccentBiome` 的装饰块和墙体（如红砖拱门与边框）形成**混合建筑风格**，并继续沿用同一个村落 ID。
 
 3. **分阶段施工与遗迹重建**
-   - 房屋按 `Frame` → `Walls` → `Furnishings`（自动挂对应样式部落旗）→ `Complete` 施工。
-   - 当某村落覆灭沦为废弃遗迹后，其旧地块通过 `GetRuinedPlots()` 开放给其他存活村落扩建；新工地进入遗迹范围时会在 `Frame` 阶段安全拆除旧建筑方块与非自然背景墙（保留箱子防止吞掉玩家物品），从地基重新按扩建方风格建造。
+   - 房屋按 `Frame` → `Walls` → `Furnishings`（自动挂对应样式部落旗）→ `Complete` 施工。施工期通过 `IsConstructionGroundForBlueprint` / `IsConstructionBackgroundForBlueprint` 接纳主辅风格与群系蔓延变体地层（如沙漠+猩红沙、施工前转为神圣草的草地）；村屋宜居评分在 `CheckingVillageHouse == true` 时忽略邪恶环境扣分，确保腐化与猩红村屋可正常入住与扩建。
+   - 当某村落覆灭沦为废弃遗迹后，其旧屋通过结构化 `GetRuinedHouses()`（含旧坐标与蓝图）开放给其他存活村落扩建；新工地仅允许拆除可确认归属的旧村屋构件与规划墙体，绝不破坏玩家方块（如玻璃）、箱子或新屋地基，遇阻时暂停或另选址。
 
 ### 3.2 野生居民、空缺转职与扩展生产
 
@@ -154,10 +154,11 @@ flowchart TD
    - 当岗位因拆旗或战损出现空缺时，`RefillVacantRoles` 自动将已有的普通居民（保留原住所与户号）或新入籍居民转入空缺岗位。
 
 3. **扩展生产（`VillageLivelihood`）**
-   - **农夫**：室内黏土盆优先结合本生态偏好种植全部 7 种草药（太阳花、闪耀根、月光草、幌菊、寒颤棘、死亡草、火焰花），并在地表草地上额外开辟 2×2 **南瓜田（`TileID.Pumpkins`）**，成熟后收获 `ItemID.Pumpkin` 存入村民产出箱。
-   - **矿工**：适用于所有地下/地狱层村落，保留受限 BFS（40 格半径、600 落脚点、5×5 纯天然围框、`VillageOreHistory.PlayerOre` 玩家矿石排除）。
+   - **农夫**：室内黏土盆优先结合本生态偏好种植全部 7 种草药（太阳花、闪耀根、月光草、幌菊、寒颤棘、死亡草、火焰花），并在地表草地上额外开辟 2×2 **南瓜田（`TileID.Pumpkins`）**，成熟后收获 `ItemID.Pumpkin` 存入村民产出箱；通过 `VillageOreHistory.PlayerCrops` 严格区分玩家补种草药，不接管玩家作物。
+   - **矿工**：适用于所有地下/地狱层村落，保留受限 BFS（40 格半径、600 落脚点、5×5 纯天然围框、`VillageOreHistory.PlayerOre` 玩家矿石排除），并支持安全开采邻格与平坦洞穴地板齐平、顶部裸露的天然矿石（保留脚下支撑块）。
    - **养殖户**：地表兔笼/松鼠笼、地下蜗牛笼，每户上限 2 笼 + 2 初始动物额度，破坏后需捕获领地内自然小动物补位。
-   - **猎户**：白天巡猎时按实际所处生态掉落表将怪物战利品（凝胶、毒刺、蚁狮上颚、鲨鱼鳍、妖精尘、黑曜石等）补入村民产出箱供玩家取用。
+   - **猎户**：白天须实际离开村落警戒范围（或在离线模拟中验证真实可出村路径）方可记录本次实际巡猎生态 `PendingHuntBiome`，待回家后按实际巡猎生态一次性将怪物战利品补入村民产出箱；全天无法出村不产生收益。
+   - **产出箱归属**：通过 `VillageOreHistory.PlayerChests` 区分村民箱与玩家箱，改名重载仍可认回原产出箱并保留原有物品；若旧箱被替换为玩家箱则不占用，必要时将室内火把上移以启用 `house.X + 9` 备用箱位。
    - 室内放置判定 `CanPlaceAt` 已扩展支持全部 20 种生态房屋背景墙。
 
 ### 3.3 十户升镇：城防建设与装备升级
@@ -185,7 +186,7 @@ flowchart TD
 3. **复仇日（`RevengeDay`）**
    - 可通过**复仇号角（`RevengeHorn`）**预约次日黎明，也会在存在敌对村落对时按自然周期（每 `7` 个游戏日）于黎明自动触发。
    - 复仇日行为分工：
-     - **近战/远程士兵**：集结出征，向敌村方向行军（`marchTarget`），半路遭遇敌军即刻交战；
+     - **近战/远程士兵**：集结出征，向敌村方向行军（`marchTarget`），半路遭遇敌军即刻交战；玩家远离路线或存档重载时通过持久化 `MarchPosition` 沿可通行地形持续离线推进，进入任意玩家视野后在当前行军坐标生成唯一实例（查重防重复生成）；
      - **猎户**：取消外出狩猎，留守本村警戒范围内防守；
      - **普通与生产居民**：停止室外劳作，退回屋内避险。
    - **跨日持续与村落覆灭**：复仇日可跨多个游戏日持续，直到交战一方失去最后一名居民（复仇日跨村战死会移除该户旗帜并解除该户）。当村落所有户均覆灭时，标记 `IsRuined = true` 沦为**废弃遗迹**，解除警戒范围、清空外交仇恨并开放旧址供他村拆除重建。
@@ -200,12 +201,13 @@ flowchart TD
 | :--- | :--- | :--- |
 | `VillageSystem` | `On_WorldGen.MoveTownNPC` | 拦截挂有部落旗房间的 `?` 查询与手动分配 NPC |
 | `VillageSystem` | `On_WorldGen.ScoreRoom` | 拦截部落旗房间的自动入住与 `QuickFindHome` 评分 |
+| `VillageSystem` | `On_WorldGen.GetTileTypeCountByCategory` | 村屋入住检查期间忽略邪恶环境扣分，支持腐化/猩红村落入住 |
 | `VillageSystem` | `On_WorldGen.KillTile` | 服务端防拆部落旗与天花板锚点块，并在联机下回同步 |
 | `VillageSystem` | `On_MessageBuffer.GetData` | 服务端在 `MessageID.TileManipulation` 期间记录操作玩家 `whoAmI` |
 | `VillageSystem` | `On_Wiring.DeActive` | 禁止致动器虚化部落旗正上方天花板锚点块 |
-| `VillageOreHistory` | `On_WorldGen.PlaceTile` | 追踪玩家放置的矿石坐标 |
-| `VillageOreHistory` | `On_WorldGen.ReplaceTile` | 追踪方块替换产生的矿石并清理旧记录 |
-| `VillageOreHistory` | `On_WorldGen.KillTile` | 矿石被挖除后自动清理 `PlayerOre` 集合 |
+| `VillageSystem` | `On_StructureMap.AddProtectedStructure` / `Reset` | 捕获外部世界生成与运行时保护区记录并跨存档持久化 |
+| `VillageOreHistory` | `On_WorldGen.PlaceTile` / `PlaceAlch` / `ReplaceTile` / `KillTile` | 追踪并清理玩家放置的矿石与玩家补种的草药坐标 |
+| `VillageOreHistory` | `On_Chest.CreateChest` / `DestroyChest` / `DestroyChestDirect` | 追踪玩家放置箱子坐标，确保改名可认回、替换不误占 |
 
 ### 4.2 多人联机同步协议
 
@@ -214,7 +216,7 @@ flowchart TD
   - `SyncHostility (2)`：服务端同步 `revengeDayActive`、`revengeDayScheduled`、`gameDay` 以及每个村落的 `HostilePlayers` 与 `HostileVillages`。
   - `RequestScheduleRevengeDay (3)`：客户端使用 `RevengeHorn` 时通知服务端安排次日复仇日。
   - `RequestDeclareWar (4)`：客户端交付 `WarDeclaration` 时通知服务端登记两村双向敌对。
-- **居民 `SendExtraAI` / `ReceiveExtraAI`**：同步 `villageId`、`householdId`、`residentStyle`、`visualSeed`、`isTownUpgraded`、`isWild`、`role`、`attackTarget`、`attackPlayer`、`personalHostileVillageId`、`territory` 与当前行进目标点。
+- **居民 `SendExtraAI` / `ReceiveExtraAI`**：同步 `villageId`、`householdId`、`residentStyle`、`visualSeed`、`isTownUpgraded`、`isWild`、`role`、`attackTarget`、`attackPlayer`、`personalHostileVillageId`、`territory` 与当前行进目标点；`workBlocked` 由服务端权威判定，客户端收到服务端非空目标时即清除受阻状态。
 - **物品联机同步**：`WarDeclaration` 通过 `NetSend`/`NetReceive` 同步 `RecordedVillageId` 与 `RecordedVillageBiome`。
 
 ### 4.3 世界存档结构（`TagCompound`）
@@ -229,13 +231,16 @@ flowchart TD
   - `HostilePlayers` (`List<string>`)、`HostileVillages` (`List<int>`)
   - `Households` (`List<TagCompound>`)：
     - `Id`、`HouseX`、`HouseY`、`PrimaryBiome`、`AccentBiome`、`ResidentStyle`、`VisualSeed`
-    - `Stage`、`Occupied`、`Revoked`、`TimeRemaining`、`Role`、`LastWorkDay`、`WorkX`/`WorkY`、`Work`（含 `PotPlaced`、`Herb`、`PumpkinX`/`Y`/`Stage`、`ChestPlaced`/`X`/`Name`、`StarterAnimals`、`Cages`）
+    - `Stage`、`Occupied`、`Revoked`、`TimeRemaining`、`Role`、`LastWorkDay`、`WorkX`/`WorkY`、`MarchX`/`MarchY`、`Work`（含 `PotPlaced`、`Herb`、`PumpkinX`/`Y`/`Stage`、`ChestPlaced`/`X`/`Name`、`PendingHuntDay`/`Biome`、`StarterAnimals`、`Cages`）
 - `WildMigrants` (`List<TagCompound>`)：`X`、`Y`、`Biome`、`Seed`、`Pioneer`、`Dir`
+- `ProtectedStructures` (`List<TagCompound>`)：外部受保护区域矩形 `X`、`Y`、`W`、`H`
 
-> 向下兼容：v0.1 单村存档、v0.2.1 无旗存档、v0.2.2 双村存档均可无损平滑升级载入。
+> 向下兼容：v0.1 单村存档、v0.2.1 无旗存档、v0.2.2 双村存档、v0.3.0 存档均可无损平滑升级载入。
 
 #### `VillageOreHistory` 根节点
 - `PlayerOre` (`int[]`)：压缩后的玩家放置矿石坐标 `y * Main.maxTilesX + x`。
+- `PlayerCrops` (`int[]`)：压缩后的玩家种植草药坐标 `y * Main.maxTilesX + x`。
+- `PlayerChests` (`int[]`)：压缩后的玩家放置箱子左上角坐标 `y * Main.maxTilesX + x`。
 
 ---
 

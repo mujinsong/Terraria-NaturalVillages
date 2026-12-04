@@ -56,6 +56,7 @@ public sealed class VillageResident : ModNPC
 	private bool workBlocked;
 	private float bestWorkDistance = float.PositiveInfinity;
 	private int workStallTicks;
+	private int workBlockedCooldownTicks;
 	private bool huntPlanned;
 	private int huntDirection;
 	private int huntRetryCount;
@@ -354,7 +355,7 @@ public sealed class VillageResident : ModNPC
 		territory = new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
 		Vector2? receivedWork = reader.ReadBoolean() ? new Vector2(reader.ReadSingle(), reader.ReadSingle()) : null;
 		ApplyGearStats();
-		if (workTarget != receivedWork)
+		if (workTarget != receivedWork || (receivedWork.HasValue && workBlocked))
 		{
 			workTarget = receivedWork;
 			ResetWorkProgress();
@@ -585,6 +586,12 @@ public sealed class VillageResident : ModNPC
 			}
 		}
 
+		if (villageId > 0 && householdId > 0 && !IsWithinTerritory(NPC.Center))
+		{
+			VillageBiome actualBiome = VillageBiomeCatalog.DetectBiomeAt((int)(NPC.Center.X / 16f), (int)(NPC.Bottom.Y / 16f));
+			VillageSystem.RecordHunterOuting(villageId, householdId, actualBiome);
+		}
+
 		if (attackPlayer >= 0 || attackTarget >= 0 || huntRoute is null || huntTarget is not Vector2 waypoint)
 		{
 			return;
@@ -619,42 +626,85 @@ public sealed class VillageResident : ModNPC
 
 	private bool PlanHunt(int direction)
 	{
-		int startX = (int)(NPC.Center.X / 16);
-		int groundY = (int)MathF.Round(NPC.Bottom.Y / 16);
+		if (TryPlanExternalHuntRoute(NPC.Bottom, territory, direction, out List<Vector2> waypoints) is null || waypoints.Count == 0)
+		{
+			return false;
+		}
+
+		huntRoute = waypoints;
+		huntWaypointIndex = 0;
+		huntDirection = direction;
+		SetHuntTarget(waypoints[0]);
+		return true;
+	}
+
+	internal static Vector2? TryPlanExternalHuntRoute(Vector2 startBottom, Rectangle territoryPixels, int direction,
+		out List<Vector2> waypoints)
+	{
+		waypoints = [];
+		int startX = (int)(startBottom.X / 16f);
+		int groundY = (int)MathF.Round(startBottom.Y / 16f);
 		int tilesToBorder = direction < 0
-			? startX - territory.Left / 16
-			: territory.Right / 16 - startX;
-		int stepLimit = Math.Clamp(Math.Max(0, tilesToBorder) + 16, MinimumHuntStepLimit, MaximumHuntStepLimit);
-		int maxGroundY = Math.Min(Main.maxTilesY - 40, territory.Bottom / 16 + HunterExtraDepthTiles - 4);
-		Vector2 previous = NPC.Bottom;
-		List<Vector2> waypoints = [];
+			? startX - territoryPixels.Left / 16
+			: territoryPixels.Right / 16 - startX;
+		int stepLimit = Math.Clamp(Math.Max(0, tilesToBorder) + 20, MinimumHuntStepLimit, MaximumHuntStepLimit);
+		int maxGroundY = Math.Min(Main.maxTilesY - 40, territoryPixels.Bottom / 16 + HunterExtraDepthTiles - 4);
+		Vector2 previous = startBottom;
+		bool crossedOutside = false;
+		int extraOutsideSteps = 0;
+		Vector2? lastOutsideFooting = null;
 		for (int step = 1; step <= stepLimit; step++)
 		{
 			int x = startX + direction * step;
 			if (FindHuntFooting(x, groundY, previous.Y, direction, maxGroundY) is not (Vector2 footing, int tileY))
 			{
-				return false;
+				if (crossedOutside && lastOutsideFooting.HasValue)
+				{
+					break;
+				}
+
+				waypoints.Clear();
+				return null;
 			}
 
-			if (footing.Y != previous.Y && Vector2.DistanceSquared(previous, NPC.Bottom) > 36f)
+			if (footing.Y != previous.Y && Vector2.DistanceSquared(previous, startBottom) > 36f)
 			{
 				waypoints.Add(previous);
 			}
 
-			if (direction < 0 ? footing.X < territory.Left - 16 : footing.X >= territory.Right + 16)
+			if (direction < 0 ? footing.X < territoryPixels.Left - 16 : footing.X >= territoryPixels.Right + 16)
 			{
-				waypoints.Add(footing);
-				huntRoute = waypoints;
-				huntWaypointIndex = 0;
-				huntDirection = direction;
-				SetHuntTarget(waypoints[0]);
-				return true;
+				crossedOutside = true;
+				lastOutsideFooting = footing;
+				if (++extraOutsideSteps >= 12)
+				{
+					break;
+				}
 			}
 
 			previous = footing;
 			groundY = tileY;
 		}
 
+		if (crossedOutside && lastOutsideFooting is Vector2 finalFooting)
+		{
+			waypoints.Add(finalFooting);
+			return finalFooting;
+		}
+
+		waypoints.Clear();
+		return null;
+	}
+
+	internal static bool TryStepMarchFooting(int x, int previousY, float previousBottomY, int direction, out Vector2 bottom)
+	{
+		if (FindHuntFooting(x, previousY, previousBottomY, direction, Main.maxTilesY - 40) is (Vector2 footing, _))
+		{
+			bottom = footing;
+			return true;
+		}
+
+		bottom = default;
 		return false;
 	}
 
@@ -716,11 +766,28 @@ public sealed class VillageResident : ModNPC
 		workBlocked = false;
 		bestWorkDistance = float.PositiveInfinity;
 		workStallTicks = 0;
+		workBlockedCooldownTicks = 0;
 	}
 
 	private void UpdateWorkProgress()
 	{
-		if (workTarget is not Vector2 target || workBlocked || (role == ResidentRole.Hunter && !Main.dayTime))
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return;
+		}
+
+		if (workBlocked)
+		{
+			if (workTarget.HasValue && ++workBlockedCooldownTicks >= WorkStallLimit)
+			{
+				ResetWorkProgress();
+				NPC.netUpdate = true;
+			}
+
+			return;
+		}
+
+		if (workTarget is not Vector2 target || (role == ResidentRole.Hunter && !Main.dayTime))
 		{
 			return;
 		}
@@ -744,10 +811,8 @@ public sealed class VillageResident : ModNPC
 		if (++workStallTicks >= WorkStallLimit)
 		{
 			workBlocked = true;
-			if (Main.netMode != NetmodeID.MultiplayerClient)
-			{
-				NPC.netUpdate = true;
-			}
+			workBlockedCooldownTicks = 0;
+			NPC.netUpdate = true;
 		}
 	}
 

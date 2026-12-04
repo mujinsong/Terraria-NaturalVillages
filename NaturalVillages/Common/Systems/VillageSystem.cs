@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using NaturalVillages.Common.Players;
+using NaturalVillages.Content.Items;
 using NaturalVillages.Content.NPCs;
 using NaturalVillages.Content.Tiles;
 using Terraria;
@@ -28,6 +29,7 @@ public sealed class VillageSystem : ModSystem
 	private const int ResidentRespawnDelay = 60 * 60;
 	private const int BannerHintDelay = 180;
 	private const int FortStageDelay = 20 * 60;
+	private const int ConnectorRetryDelay = 60;
 	private const int GrowthChecks = 4;
 	private const int WildChecks = 4;
 	private const int MaxWildMigrants = 24;
@@ -39,6 +41,7 @@ public sealed class VillageSystem : ModSystem
 		SyncHostility = 2,
 		RequestScheduleRevengeDay = 3,
 		RequestDeclareWar = 4,
+		ConsumeDiplomacyItem = 5,
 	}
 
 	internal static bool CheckingVillageHouse;
@@ -49,15 +52,19 @@ public sealed class VillageSystem : ModSystem
 	private static int activeTilePlayer = -1;
 	private static readonly Dictionary<int, HashSet<string>> clientHostilePlayers = [];
 	private static readonly Dictionary<int, HashSet<int>> clientHostileVillages = [];
+	private static readonly Dictionary<int, VillageBiome> clientActiveVillages = [];
+	private static string clientWorldUid = string.Empty;
 	private static bool clientRevengeDayActive;
 	private static int clientRevengeDayScheduled = -1;
 	private static int clientGameDay;
+	private static uint clientPendingHornUntilTick;
 
 	private readonly List<Village> villages = [];
 	private readonly List<Rectangle> plots = [];
 	private readonly List<WildMigrant> wildMigrants = [];
 	private readonly List<Rectangle> protectedStructures = [];
 	private readonly HashSet<Rectangle> ownVillageStructures = [];
+	private string worldUid = string.Empty;
 	private int nextVillageId = 3;
 	private bool surveyedForest;
 	private bool surveyedCave;
@@ -75,6 +82,25 @@ public sealed class VillageSystem : ModSystem
 			? clientRevengeDayActive
 			: ModContent.GetInstance<VillageSystem>().revengeDayActive;
 
+	internal static bool IsVillageInRevengeWar(int villageId)
+	{
+		if (villageId <= 0 || !IsRevengeDayActive)
+		{
+			return false;
+		}
+
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return (clientHostileVillages.TryGetValue(villageId, out HashSet<int>? hostileVillages) && hostileVillages.Count > 0)
+				|| (clientHostilePlayers.TryGetValue(villageId, out HashSet<string>? hostilePlayers) && hostilePlayers.Count > 0);
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? village = system.FindVillage(villageId);
+		return village is not null && !village.IsRuined
+			&& (village.HostileVillages.Count > 0 || village.HostilePlayers.Count > 0);
+	}
+
 	internal static bool IsNextDawnRevengeDayScheduled()
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -84,6 +110,67 @@ public sealed class VillageSystem : ModSystem
 
 		VillageSystem system = ModContent.GetInstance<VillageSystem>();
 		return system.revengeDayScheduled > system.gameDay;
+	}
+
+	internal static bool HasPendingClientHornRequest() =>
+		Main.netMode == NetmodeID.MultiplayerClient && Main.GameUpdateCount < clientPendingHornUntilTick;
+
+	internal static string GetCurrentWorldUid()
+	{
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return clientWorldUid;
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		if (string.IsNullOrEmpty(system.worldUid))
+		{
+			system.worldUid = Guid.NewGuid().ToString("N");
+		}
+
+		return system.worldUid;
+	}
+
+	internal static bool IsVillageActiveForDiplomacy(int villageId, out VillageBiome biome)
+	{
+		if (villageId <= 0)
+		{
+			biome = VillageBiome.Forest;
+			return false;
+		}
+
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			return clientActiveVillages.TryGetValue(villageId, out biome);
+		}
+
+		VillageSystem system = ModContent.GetInstance<VillageSystem>();
+		Village? village = system.FindVillage(villageId);
+		if (village is not null && !village.IsRuined)
+		{
+			biome = village.Biome;
+			return true;
+		}
+
+		biome = VillageBiome.Forest;
+		return false;
+	}
+
+	internal static void ConsumeOneItem(Item item)
+	{
+		if (item.IsAir)
+		{
+			return;
+		}
+
+		if (item.stack > 1)
+		{
+			item.stack--;
+		}
+		else
+		{
+			item.TurnToAir();
+		}
 	}
 
 	public override void Load()
@@ -114,9 +201,12 @@ public sealed class VillageSystem : ModSystem
 		activeTilePlayer = -1;
 		clientHostilePlayers.Clear();
 		clientHostileVillages.Clear();
+		clientActiveVillages.Clear();
+		clientWorldUid = string.Empty;
 		clientRevengeDayActive = false;
 		clientRevengeDayScheduled = -1;
 		clientGameDay = 0;
+		clientPendingHornUntilTick = 0;
 	}
 
 	public override void OnWorldLoad() => Reset();
@@ -155,7 +245,45 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		MigrateVillageBanners();
+		SeedLegacyOwnershipIfNeeded();
 		wasDay = Main.dayTime;
+	}
+
+	private void SeedLegacyOwnershipIfNeeded()
+	{
+		if (!VillageOreHistory.NeedsLegacyOwnershipSeed)
+		{
+			return;
+		}
+
+		foreach (Village village in villages)
+		{
+			foreach (Household household in village.Households)
+			{
+				HouseBlueprint blueprint = new(household.PrimaryBiome, household.AccentBiome);
+				ForestHouse.PruneOrSeedHouseholdOwnership(household.Origin, blueprint, seedMissing: true);
+				if (household.WorkData.ContainsKey("PumpkinX") && household.WorkData.ContainsKey("PumpkinY"))
+				{
+					int px = household.WorkData.GetInt("PumpkinX");
+					int py = household.WorkData.GetInt("PumpkinY");
+					for (int tx = px; tx <= px + 1; tx++)
+					{
+						for (int ty = py - 1; ty <= py; ty++)
+						{
+							if (WorldGen.InWorld(tx, ty)
+								&& Main.tile[tx, ty].HasTile
+								&& Main.tile[tx, ty].TileType == TileID.Pumpkins
+								&& !VillageOreHistory.IsPlayerModifiedTileOrWall(tx, ty))
+							{
+								VillageOreHistory.RecordVillageTile(tx, ty);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		VillageOreHistory.NeedsLegacyOwnershipSeed = false;
 	}
 
 	public override void PostUpdateWorld()
@@ -188,37 +316,52 @@ public sealed class VillageSystem : ModSystem
 					{
 						UpdateConstruction(village, household);
 					}
-					else if (!household.Occupied && refreshResidents)
+					else
 					{
-						TryOccupy(village, household);
-					}
-					else if (!villageAtWar && household.Occupied && Main.dayTime
-						&& IsLivelihood(household.Role)
-						&& household.LastWorkDay < gameDay)
-					{
-						if (household.WorkRetryTicks > 0)
+						if (!household.ConnectorBuilt)
 						{
-							household.WorkRetryTicks--;
-						}
-						else
-						{
-							household.WorkTarget = VillageLivelihood.TryWork(household.Role, household.Origin,
-								household.PrimaryBiome, village.Territory, GetActivePlots(), household.WorkData, out bool completed);
-							if (completed)
+							if (household.ConnectorRetryTicks > 0)
 							{
-								household.LastWorkDay = gameDay;
+								household.ConnectorRetryTicks--;
 							}
 							else
 							{
-								household.WorkRetryTicks = (int)RetryDelay;
+								TryConnectHousehold(village, household);
 							}
 						}
-					}
-					else if (!villageAtWar && household.Occupied && Main.dayTime
-						&& household.Role == ResidentRole.Hunter
-						&& household.LastWorkDay < gameDay)
-					{
-						UpdateOfflineHunterOuting(village, household);
+
+						if (!household.Occupied && refreshResidents)
+						{
+							TryOccupy(village, household);
+						}
+						else if (!villageAtWar && household.Occupied && Main.dayTime
+							&& IsLivelihood(household.Role)
+							&& household.LastWorkDay < gameDay)
+						{
+							if (household.WorkRetryTicks > 0)
+							{
+								household.WorkRetryTicks--;
+							}
+							else
+							{
+								household.WorkTarget = VillageLivelihood.TryWork(household.Role, household.Origin,
+									household.PrimaryBiome, village.Territory, GetActivePlots(), household.WorkData, out bool completed);
+								if (completed)
+								{
+									household.LastWorkDay = gameDay;
+								}
+								else
+								{
+									household.WorkRetryTicks = (int)RetryDelay;
+								}
+							}
+						}
+						else if (!villageAtWar && household.Occupied && Main.dayTime
+							&& household.Role == ResidentRole.Hunter
+							&& household.LastWorkDay < gameDay)
+						{
+							UpdateOfflineHunterOuting(village, household);
+						}
 					}
 
 					UpdateOfflineSoldierMarch(village, household, villageAtWar);
@@ -343,6 +486,7 @@ public sealed class VillageSystem : ModSystem
 		{
 			foreach (Household household in village.Households)
 			{
+				ClearMarchRoute(household);
 				household.MarchPosition = null;
 				household.Actor?.SetMarchTarget(null);
 			}
@@ -355,6 +499,12 @@ public sealed class VillageSystem : ModSystem
 
 	public override void SaveWorldData(TagCompound tag)
 	{
+		if (string.IsNullOrEmpty(worldUid))
+		{
+			worldUid = Guid.NewGuid().ToString("N");
+		}
+
+		tag["WorldUid"] = worldUid;
 		tag["SurveyedDuringGeneration"] = surveyedForest;
 		tag["SurveyedCave"] = surveyedCave;
 		tag["SeededWildBiomes"] = seededWildBiomes;
@@ -384,11 +534,16 @@ public sealed class VillageSystem : ModSystem
 					["Stage"] = (int)household.Stage,
 					["Occupied"] = household.Occupied,
 					["Revoked"] = household.Revoked,
+					["ConnectorBuilt"] = household.ConnectorBuilt,
 					["TimeRemaining"] = household.TimeRemaining,
 					["Role"] = (int)household.Role,
 					["LastWorkDay"] = household.LastWorkDay,
 					["Work"] = household.WorkData,
 				};
+				if (household.RespawnTicks > 0)
+				{
+					data["RespawnTicks"] = household.RespawnTicks;
+				}
 				if (household.WorkTarget is Vector2 target)
 				{
 					data["WorkX"] = target.X;
@@ -455,6 +610,10 @@ public sealed class VillageSystem : ModSystem
 	public override void LoadWorldData(TagCompound tag)
 	{
 		Reset();
+		string savedWorldUid = tag.ContainsKey("WorldUid") ? tag.GetString("WorldUid") : string.Empty;
+		worldUid = !string.IsNullOrWhiteSpace(savedWorldUid)
+			? savedWorldUid
+			: $"legacy-{Main.worldID}-{Main.ActiveWorldFileData?.UniqueId}";
 		surveyedForest = tag.GetBool("SurveyedDuringGeneration");
 		surveyedCave = tag.GetBool("SurveyedCave");
 		seededWildBiomes = tag.GetBool("SeededWildBiomes");
@@ -629,7 +788,9 @@ public sealed class VillageSystem : ModSystem
 				Stage = stage,
 				Occupied = occupied,
 				Revoked = revoked,
+				ConnectorBuilt = data.ContainsKey("ConnectorBuilt") ? data.GetBool("ConnectorBuilt") : stage == HouseStage.Complete,
 				TimeRemaining = double.IsFinite(delay) ? Math.Max(0, delay) : 0,
+				RespawnTicks = Math.Max(0, data.GetInt("RespawnTicks")),
 				Role = role,
 				LastWorkDay = data.ContainsKey("LastWorkDay") ? data.GetInt("LastWorkDay") : -1,
 				WorkData = data.GetCompound("Work"),
@@ -723,9 +884,13 @@ public sealed class VillageSystem : ModSystem
 		ownVillageStructures.Clear();
 		clientHostilePlayers.Clear();
 		clientHostileVillages.Clear();
+		clientActiveVillages.Clear();
+		clientWorldUid = string.Empty;
 		clientRevengeDayActive = false;
 		clientRevengeDayScheduled = -1;
 		clientGameDay = 0;
+		clientPendingHornUntilTick = 0;
+		worldUid = Guid.NewGuid().ToString("N");
 		nextVillageId = 3;
 		surveyedForest = false;
 		surveyedCave = false;
@@ -843,8 +1008,12 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		household.WorkTarget = null;
+		household.WorkData.Remove("PendingHuntDay");
+		household.WorkData.Remove("PendingHuntBiome");
+		ClearMarchRoute(household);
 		household.MarchPosition = null;
 		household.RespawnTicks = 0;
+		ForestHouse.PruneOrSeedHouseholdOwnership(household.Origin, new HouseBlueprint(household.PrimaryBiome, household.AccentBiome), seedMissing: false);
 		Mod.Logger.Info($"Village {village.Id}, household {household.Id} revoked ({reason}).");
 		RefillVacantRoles(village);
 		CheckVillageRuin(village);
@@ -867,6 +1036,11 @@ public sealed class VillageSystem : ModSystem
 
 		// Village has lost every active household and becomes an abandoned ruin!
 		village.IsRuined = true;
+		foreach (Household household in village.Households)
+		{
+			ForestHouse.PruneOrSeedHouseholdOwnership(household.Origin, new HouseBlueprint(household.PrimaryBiome, household.AccentBiome), seedMissing: false);
+		}
+
 		village.HostileVillages.Clear();
 		foreach (Village other in villages)
 		{
@@ -957,9 +1131,18 @@ public sealed class VillageSystem : ModSystem
 		}
 	}
 
-	internal static bool DeclareVillageWar(int villageAId, int villageBId, Player? messenger)
+	internal static bool DeclareVillageWar(int villageAId, int villageBId, Player? messenger) =>
+		DeclareVillageWar(villageAId, villageBId, Main.worldID, GetCurrentWorldUid(), messenger);
+
+	internal static bool DeclareVillageWar(int villageAId, int villageBId, int recordedWorldId, string? recordedWorldUid, Player? messenger)
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient || villageAId <= 0 || villageBId <= 0 || villageAId == villageBId)
+		{
+			return false;
+		}
+
+		if (recordedWorldId <= 0 || recordedWorldId != Main.worldID
+			|| string.IsNullOrWhiteSpace(recordedWorldUid) || recordedWorldUid != GetCurrentWorldUid())
 		{
 			return false;
 		}
@@ -968,6 +1151,11 @@ public sealed class VillageSystem : ModSystem
 		Village? a = system.FindVillage(villageAId);
 		Village? b = system.FindVillage(villageBId);
 		if (a is null || b is null || a.IsRuined || b.IsRuined)
+		{
+			return false;
+		}
+
+		if (a.HostileVillages.Contains(b.Id) && b.HostileVillages.Contains(a.Id))
 		{
 			return false;
 		}
@@ -1020,6 +1208,10 @@ public sealed class VillageSystem : ModSystem
 
 			bool killedInWar = system.revengeDayActive && village.HostileVillages.Count > 0;
 			household.Actor = null;
+			household.WorkTarget = null;
+			household.WorkData.Remove("PendingHuntDay");
+			household.WorkData.Remove("PendingHuntBiome");
+			ClearMarchRoute(household);
 			household.MarchPosition = null;
 			if (killedInWar && !household.Revoked)
 			{
@@ -1070,19 +1262,21 @@ public sealed class VillageSystem : ModSystem
 		packet.Send();
 	}
 
-	internal static void RequestScheduleRevengeDay()
+	internal static void RequestScheduleRevengeDay(int slot)
 	{
 		if (Main.netMode != NetmodeID.MultiplayerClient)
 		{
 			return;
 		}
 
+		clientPendingHornUntilTick = Main.GameUpdateCount + 45;
 		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
 		packet.Write((byte)PacketType.RequestScheduleRevengeDay);
+		packet.Write(slot);
 		packet.Send();
 	}
 
-	internal static void RequestDeclareVillageWar(int villageAId, int villageBId)
+	internal static void RequestDeclareVillageWar(int slot, int villageAId, int villageBId, int recordedWorldId, string recordedWorldUid)
 	{
 		if (Main.netMode != NetmodeID.MultiplayerClient)
 		{
@@ -1091,8 +1285,11 @@ public sealed class VillageSystem : ModSystem
 
 		ModPacket packet = ModContent.GetInstance<NaturalVillages>().GetPacket();
 		packet.Write((byte)PacketType.RequestDeclareWar);
+		packet.Write(slot);
 		packet.Write(villageAId);
 		packet.Write(villageBId);
+		packet.Write(recordedWorldId);
+		packet.Write(recordedWorldUid ?? string.Empty);
 		packet.Send();
 	}
 
@@ -1119,31 +1316,117 @@ public sealed class VillageSystem : ModSystem
 			case PacketType.RequestScheduleRevengeDay:
 				if (Main.netMode == NetmodeID.Server && whoAmI >= 0 && whoAmI < Main.maxPlayers)
 				{
-					ScheduleRevengeDay(Main.player[whoAmI]);
+					int slot = reader.ReadInt32();
+					Player sender = Main.player[whoAmI];
+					if (ScheduleRevengeDay(sender))
+					{
+						system.SendConsumeDiplomacyItem(whoAmI, slot, ModContent.ItemType<RevengeHorn>());
+					}
+					else
+					{
+						system.SendHostilitySync(whoAmI);
+					}
 				}
 				break;
 
 			case PacketType.RequestDeclareWar:
 				if (Main.netMode == NetmodeID.Server)
 				{
+					int slot = reader.ReadInt32();
 					int villageA = reader.ReadInt32();
 					int villageB = reader.ReadInt32();
+					int recordedWorldId = reader.ReadInt32();
+					string recordedWorldUid = reader.ReadString();
 					Player? sender = whoAmI >= 0 && whoAmI < Main.maxPlayers ? Main.player[whoAmI] : null;
-					DeclareVillageWar(villageA, villageB, sender);
+					if (DeclareVillageWar(villageA, villageB, recordedWorldId, recordedWorldUid, sender))
+					{
+						system.SendConsumeDiplomacyItem(whoAmI, slot, ModContent.ItemType<WarDeclaration>());
+					}
+					else if (whoAmI >= 0 && whoAmI < Netplay.Clients.Length)
+					{
+						if (Netplay.Clients[whoAmI].IsActive)
+						{
+							ChatHelper.SendChatMessageToClient(
+								NetworkText.FromKey("Mods.NaturalVillages.Messages.WarDeclarationInvalid"),
+								new Color(255, 220, 110), whoAmI);
+						}
+
+						system.SendHostilitySync(whoAmI);
+					}
+				}
+				break;
+
+			case PacketType.ConsumeDiplomacyItem:
+				if (Main.netMode == NetmodeID.MultiplayerClient)
+				{
+					int slot = reader.ReadInt32();
+					int itemType = reader.ReadInt32();
+					ApplyClientItemConsumption(Main.LocalPlayer, slot, itemType);
 				}
 				break;
 		}
 	}
 
+	internal static void ApplyClientItemConsumption(Player? player, int slot, int itemType)
+	{
+		clientPendingHornUntilTick = 0;
+		if (player is null || !player.active || itemType <= ItemID.None)
+		{
+			return;
+		}
+
+		int consumedSlot = -1;
+		if (slot >= 0 && slot < player.inventory.Length
+			&& !player.inventory[slot].IsAir && player.inventory[slot].type == itemType)
+		{
+			ConsumeOneItem(player.inventory[slot]);
+			consumedSlot = slot;
+		}
+		else
+		{
+			for (int i = 0; i < player.inventory.Length; i++)
+			{
+				if (!player.inventory[i].IsAir && player.inventory[i].type == itemType)
+				{
+					ConsumeOneItem(player.inventory[i]);
+					consumedSlot = i;
+					break;
+				}
+			}
+		}
+
+		if (consumedSlot >= 0 && Main.netMode == NetmodeID.MultiplayerClient && player.whoAmI == Main.myPlayer)
+		{
+			NetMessage.SendData(MessageID.SyncEquipment, -1, -1, null, player.whoAmI, consumedSlot);
+		}
+	}
+
+	private void SendConsumeDiplomacyItem(int toClient, int slot, int itemType)
+	{
+		if (Main.netMode != NetmodeID.Server
+			|| toClient < 0 || toClient >= Netplay.Clients.Length || !Netplay.Clients[toClient].IsActive)
+		{
+			return;
+		}
+
+		ModPacket packet = Mod.GetPacket();
+		packet.Write((byte)PacketType.ConsumeDiplomacyItem);
+		packet.Write(slot);
+		packet.Write(itemType);
+		packet.Send(toClient);
+	}
+
 	private void SendHostilitySync(int toClient = -1)
 	{
-		if (Main.netMode != NetmodeID.Server)
+		if (Main.netMode != NetmodeID.Server
+			|| (toClient >= 0 && (toClient >= Netplay.Clients.Length || !Netplay.Clients[toClient].IsActive)))
 		{
 			return;
 		}
 
 		ModPacket packet = Mod.GetPacket();
 		packet.Write((byte)PacketType.SyncHostility);
+		packet.Write(GetCurrentWorldUid());
 		packet.Write(revengeDayActive);
 		packet.Write(revengeDayScheduled);
 		packet.Write(gameDay);
@@ -1151,6 +1434,8 @@ public sealed class VillageSystem : ModSystem
 		foreach (Village village in villages)
 		{
 			packet.Write(village.Id);
+			packet.Write((byte)village.Biome);
+			packet.Write(village.IsRuined);
 			packet.Write(village.HostilePlayers.Count);
 			foreach (string name in village.HostilePlayers)
 			{
@@ -1171,6 +1456,9 @@ public sealed class VillageSystem : ModSystem
 	{
 		clientHostilePlayers.Clear();
 		clientHostileVillages.Clear();
+		clientActiveVillages.Clear();
+		clientPendingHornUntilTick = 0;
+		clientWorldUid = reader.ReadString();
 		clientRevengeDayActive = reader.ReadBoolean();
 		clientRevengeDayScheduled = reader.ReadInt32();
 		clientGameDay = reader.ReadInt32();
@@ -1178,6 +1466,14 @@ public sealed class VillageSystem : ModSystem
 		for (int i = 0; i < villageCount; i++)
 		{
 			int villageId = reader.ReadInt32();
+			int rawBiome = reader.ReadByte();
+			VillageBiome biome = Enum.IsDefined((VillageBiome)rawBiome) ? (VillageBiome)rawBiome : VillageBiome.Forest;
+			bool isRuined = reader.ReadBoolean();
+			if (!isRuined)
+			{
+				clientActiveVillages[villageId] = biome;
+			}
+
 			int playerCount = reader.ReadInt32();
 			var players = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			for (int j = 0; j < playerCount; j++)
@@ -1389,7 +1685,11 @@ public sealed class VillageSystem : ModSystem
 				continue;
 			}
 
-			Point standPos = new(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+			if (!TryResolveWildStandTile(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1, out Point standPos, out _))
+			{
+				continue;
+			}
+
 			bool pioneer = Main.rand.Next(10) == 0;
 			int dir = Main.rand.NextBool() ? 1 : -1;
 			wildMigrants.Add(new WildMigrant(standPos, biome, (byte)Main.rand.Next(256), pioneer, dir));
@@ -1412,10 +1712,43 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
-		Point standPos = new(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1);
+		if (!TryResolveWildStandTile(origin.X + ForestHouse.Width / 2, origin.Y + ForestHouse.Height - 1, out Point standPos, out _))
+		{
+			return;
+		}
+
 		bool pioneer = Main.rand.Next(10) == 0;
 		int dir = Main.rand.NextBool() ? 1 : -1;
 		wildMigrants.Add(new WildMigrant(standPos, biome, (byte)Main.rand.Next(256), pioneer, dir));
+	}
+
+	private static bool TryResolveWildStandTile(int x, int startY, out Point standTile, out Vector2 standBottom)
+	{
+		int minY = Math.Max(10, startY - 3);
+		int maxY = Math.Min(Main.maxTilesY - 10, startY + ForestHouse.OceanStiltDepth + 2);
+		for (int y = Math.Clamp(startY, minY, maxY); y <= maxY; y++)
+		{
+			if (ResidentPhysics.TryStandOn(x, y, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+				allowPlatforms: true, out standBottom))
+			{
+				standTile = new Point(x, y);
+				return true;
+			}
+		}
+
+		for (int y = Math.Clamp(startY - 1, minY, maxY); y >= minY; y--)
+		{
+			if (ResidentPhysics.TryStandOn(x, y, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+				allowPlatforms: true, out standBottom))
+			{
+				standTile = new Point(x, y);
+				return true;
+			}
+		}
+
+		standTile = default;
+		standBottom = default;
+		return false;
 	}
 
 	private void UpdateWildMigrants()
@@ -1424,33 +1757,72 @@ public sealed class VillageSystem : ModSystem
 		{
 			WildMigrant migrant = wildMigrants[i];
 			NPC? npc = migrant.GetNpc();
+			Vector2 currentBottom;
 			if (npc is not null)
 			{
-				migrant.TilePosition = new Point((int)(npc.Center.X / 16f), (int)(npc.Bottom.Y / 16f));
-			}
-			else
-			{
-				// Lightweight world-scale wandering when no player is nearby.
-				int nextX = Math.Clamp(migrant.TilePosition.X + migrant.Direction * 3, 50, Main.maxTilesX - 50);
-				if (nextX <= 52 || nextX >= Main.maxTilesX - 52)
+				int tx = (int)(npc.Center.X / 16f);
+				int ty = (int)MathF.Round(npc.Bottom.Y / 16f);
+				if (TryResolveWildStandTile(tx, ty, out Point grounded, out Vector2 resolved))
 				{
-					migrant.Direction = -migrant.Direction;
+					migrant.TilePosition = grounded;
+					currentBottom = resolved;
 				}
 				else
 				{
-					migrant.TilePosition = new Point(nextX, migrant.TilePosition.Y);
+					migrant.TilePosition = new Point(tx, ty);
+					currentBottom = npc.Bottom;
 				}
+			}
+			else
+			{
+				if (TryResolveWildStandTile(migrant.TilePosition.X, migrant.TilePosition.Y, out Point grounded, out Vector2 resolved))
+				{
+					migrant.TilePosition = grounded;
+					currentBottom = resolved;
+				}
+				else
+				{
+					currentBottom = new Vector2(migrant.TilePosition.X * 16f + 8f, migrant.TilePosition.Y * 16f);
+				}
+
+				AdvanceOfflineWildMigrant(migrant, ref currentBottom);
 			}
 
 			if (!migrant.IsPioneer)
 			{
-				// 90% Wanderers: enroll into the first living village whose alert territory they enter.
-				Village? host = FindLivingVillageContaining(migrant.TilePosition);
-				if (host is not null && TryEnrollWildMigrant(host, migrant))
+				// 90% Wanderers: enroll only when within territory AND reachable along an unobstructed walkable passage.
+				Village? targetHost = FindNearestLivingVillageForMigrant(migrant.TilePosition);
+				if (targetHost is not null && FindVillageDoorstep(targetHost, currentBottom) is Vector2 doorBottom)
 				{
-					DeactivateWildNpc(migrant, npc);
-					wildMigrants.RemoveAt(i);
-					continue;
+					List<Vector2>? route = PlanWalkableRoute(currentBottom, doorBottom,
+						allowDoorsAndHouseBypass: false, maxExpanded: 2500, out bool reachedVillage);
+					if (reachedVillage)
+					{
+						if (targetHost.Territory.Contains(migrant.TilePosition) && (route is null || route.Count <= 8))
+						{
+							if (TryEnrollWildMigrant(targetHost, migrant))
+							{
+								DeactivateWildNpc(migrant, npc);
+								wildMigrants.RemoveAt(i);
+								continue;
+							}
+						}
+						else if (route is { Count: > 0 })
+						{
+							migrant.RouteWaypoints = route;
+							migrant.RouteIndex = 0;
+						}
+					}
+					else
+					{
+						migrant.RouteWaypoints = null;
+						migrant.RouteIndex = 0;
+					}
+				}
+				else
+				{
+					migrant.RouteWaypoints = null;
+					migrant.RouteIndex = 0;
 				}
 			}
 			else
@@ -1473,6 +1845,135 @@ public sealed class VillageSystem : ModSystem
 
 			SyncWildMigrantNpc(migrant, npc);
 		}
+	}
+
+	private static void AdvanceOfflineWildMigrant(WildMigrant migrant, ref Vector2 currentBottom)
+	{
+		if (migrant.RouteWaypoints is { Count: > 0 } && migrant.RouteIndex < migrant.RouteWaypoints.Count)
+		{
+			for (int step = 0; step < 3 && migrant.RouteIndex < migrant.RouteWaypoints.Count; step++)
+			{
+				Vector2 wp = migrant.RouteWaypoints[migrant.RouteIndex];
+				if (!HasResidentClearance(wp))
+				{
+					migrant.RouteWaypoints = null;
+					migrant.RouteIndex = 0;
+					break;
+				}
+
+				if (MathF.Abs(wp.X - currentBottom.X) > 1f)
+				{
+					migrant.Direction = wp.X < currentBottom.X ? -1 : 1;
+				}
+
+				currentBottom = wp;
+				migrant.TilePosition = new Point((int)(wp.X / 16f), (int)MathF.Round(wp.Y / 16f));
+				migrant.RouteIndex++;
+			}
+
+			return;
+		}
+
+		for (int step = 0; step < 3; step++)
+		{
+			int nextX = migrant.TilePosition.X + migrant.Direction;
+			if (nextX <= 52 || nextX >= Main.maxTilesX - 52)
+			{
+				migrant.Direction = -migrant.Direction;
+				break;
+			}
+
+			if (VillageResident.TryStepMarchFooting(nextX, migrant.TilePosition.Y, currentBottom.Y, migrant.Direction, out Vector2 nextBottom))
+			{
+				currentBottom = nextBottom;
+				migrant.TilePosition = new Point(nextX, (int)MathF.Round(nextBottom.Y / 16f));
+			}
+			else
+			{
+				migrant.Direction = -migrant.Direction;
+				break;
+			}
+		}
+	}
+
+	private Village? FindNearestLivingVillageForMigrant(Point tile)
+	{
+		Village? best = null;
+		int bestDistSq = int.MaxValue;
+		foreach (Village village in villages)
+		{
+			if (village.IsRuined || village.Households.Count == 0)
+			{
+				continue;
+			}
+
+			bool inTerritory = village.Territory.Contains(tile);
+			int nearestHouseDistSq = int.MaxValue;
+			foreach (Household h in village.Households)
+			{
+				if (h.Revoked)
+				{
+					continue;
+				}
+
+				int hx = h.Origin.X + ForestHouse.Width / 2 - tile.X;
+				int hy = h.Origin.Y + ForestHouse.Height / 2 - tile.Y;
+				if (!inTerritory && (Math.Abs(hx) > 96 || Math.Abs(hy) > 48))
+				{
+					continue;
+				}
+
+				int dSq = hx * hx + hy * hy;
+				if (dSq < nearestHouseDistSq)
+				{
+					nearestHouseDistSq = dSq;
+				}
+			}
+
+			if (nearestHouseDistSq < bestDistSq)
+			{
+				bestDistSq = nearestHouseDistSq;
+				best = village;
+			}
+		}
+
+		return best;
+	}
+
+	private static Vector2? FindVillageDoorstep(Village village, Vector2 fromPos)
+	{
+		Household? nearest = null;
+		float bestDistSq = float.PositiveInfinity;
+		foreach (Household h in village.Households)
+		{
+			if (h.Revoked)
+			{
+				continue;
+			}
+
+			if (h.Stage != HouseStage.Complete && nearest is not null && nearest.Stage == HouseStage.Complete)
+			{
+				continue;
+			}
+
+			Vector2 doorCenter = new((h.Origin.X - 1) * 16f + 8f, (h.Origin.Y + ForestHouse.Height - 1) * 16f);
+			float distSq = Vector2.DistanceSquared(fromPos, doorCenter);
+			bool preferComplete = h.Stage == HouseStage.Complete && (nearest is null || nearest.Stage != HouseStage.Complete);
+			if (preferComplete || distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				nearest = h;
+			}
+		}
+
+		if (nearest is null)
+		{
+			return null;
+		}
+
+		return FindWorkPosition(nearest.Origin, nearest.Origin.X - ForestHouse.WorkAreaWidth, nearest.Origin.X - 1, outwardDirection: -1)
+			?? FindWorkPosition(nearest.Origin, nearest.Origin.X + ForestHouse.Width, nearest.Origin.X + ForestHouse.Width + 2, outwardDirection: 1)
+			?? new Vector2((nearest.Origin.X - 1) * 16f + 8f, (nearest.Origin.Y + ForestHouse.Height - 1) * 16f);
 	}
 
 	private bool TryEnrollWildMigrant(Village village, WildMigrant migrant)
@@ -1516,14 +2017,14 @@ public sealed class VillageSystem : ModSystem
 
 		if (npc is null)
 		{
-			if (!ResidentPhysics.TryStandOn(migrant.TilePosition.X, migrant.TilePosition.Y,
-				VillageResident.HitboxWidth, VillageResident.HitboxHeight, allowPlatforms: true, out Vector2 standBottom))
+			if (!TryResolveWildStandTile(migrant.TilePosition.X, migrant.TilePosition.Y, out Point grounded, out Vector2 standBottom))
 			{
 				return;
 			}
 
-			float patrolLeft = Math.Max(40 * 16, standBottom.X - 18 * 16);
-			float patrolRight = Math.Min((Main.maxTilesX - 40) * 16, standBottom.X + 18 * 16);
+			migrant.TilePosition = grounded;
+			float patrolLeft = 40 * 16;
+			float patrolRight = (Main.maxTilesX - 40) * 16;
 			int idx = NPC.NewNPC(new EntitySource_Misc("NaturalVillages"), (int)standBottom.X, (int)standBottom.Y,
 				ModContent.NPCType<VillageResident>(), ai0: patrolLeft, ai1: patrolRight, ai2: migrant.Direction, ai3: 0);
 			if (idx < 0 || idx >= Main.maxNPCs || Main.npc[idx].ModNPC is not VillageResident actor)
@@ -1532,8 +2033,66 @@ public sealed class VillageSystem : ModSystem
 			}
 
 			migrant.Actor = actor;
+			npc = actor.NPC;
 			actor.SetIdentity(0, 0, migrant.Biome, migrant.VisualSeed, townUpgraded: false, isWildResident: true);
 		}
+
+		Vector2? moveTarget = ResolveLiveWildTarget(migrant, npc.Bottom);
+		migrant.Actor!.SetWork(ResidentRole.Ordinary, moveTarget, Rectangle.Empty);
+	}
+
+	private static Vector2? ResolveLiveWildTarget(WildMigrant migrant, Vector2 npcBottom)
+	{
+		if (migrant.RouteWaypoints is { Count: > 0 })
+		{
+			while (migrant.RouteIndex < migrant.RouteWaypoints.Count)
+			{
+				Vector2 wp = migrant.RouteWaypoints[migrant.RouteIndex];
+				if (MathF.Abs(wp.X - npcBottom.X) <= 14f && MathF.Abs(wp.Y - npcBottom.Y) <= 20f)
+				{
+					migrant.RouteIndex++;
+					continue;
+				}
+
+				return PickAheadWaypoint(migrant.RouteWaypoints, migrant.RouteIndex, npcBottom);
+			}
+		}
+
+		Vector2? forward = StepForwardWildTarget(npcBottom, migrant.Direction);
+		if (forward is null)
+		{
+			migrant.Direction = -migrant.Direction;
+			forward = StepForwardWildTarget(npcBottom, migrant.Direction);
+		}
+
+		return forward;
+	}
+
+	private static Vector2? StepForwardWildTarget(Vector2 startBottom, int direction)
+	{
+		int x = (int)(startBottom.X / 16f);
+		int y = (int)MathF.Round(startBottom.Y / 16f);
+		float prevY = startBottom.Y;
+		Vector2? best = null;
+		for (int step = 1; step <= 6; step++)
+		{
+			int nextX = x + direction * step;
+			if (nextX <= 52 || nextX >= Main.maxTilesX - 52)
+			{
+				break;
+			}
+
+			if (!VillageResident.TryStepMarchFooting(nextX, y, prevY, direction, out Vector2 nextBottom))
+			{
+				break;
+			}
+
+			best = nextBottom;
+			prevY = nextBottom.Y;
+			y = (int)MathF.Round(nextBottom.Y / 16f);
+		}
+
+		return best;
 	}
 
 	private static void DeactivateWildNpc(WildMigrant migrant, NPC? npc)
@@ -1887,20 +2446,21 @@ public sealed class VillageSystem : ModSystem
 		household.TimeRemaining = household.Stage == HouseStage.Complete ? 0 : StageDelay;
 		if (household.Stage == HouseStage.Complete)
 		{
-			TryConnectWithNearestHouse(village, household);
+			TryConnectHousehold(village, household);
 			TryOccupy(village, household);
 		}
 	}
 
-	private static void TryConnectWithNearestHouse(Village village, Household newest)
+	private static void TryConnectHousehold(Village village, Household newest)
 	{
 		if (village.Biome != VillageBiome.Ocean && !village.Underground)
 		{
+			newest.ConnectorBuilt = true;
+			newest.ConnectorRetryTicks = 0;
 			return;
 		}
 
-		Point? nearest = null;
-		int bestDistSq = int.MaxValue;
+		var candidates = new List<(Household House, int DistSq)>();
 		foreach (Household other in village.Households)
 		{
 			if (other.Id == newest.Id || other.Revoked || other.Stage != HouseStage.Complete)
@@ -1910,18 +2470,29 @@ public sealed class VillageSystem : ModSystem
 
 			int dx = other.Origin.X - newest.Origin.X;
 			int dy = other.Origin.Y - newest.Origin.Y;
-			int distSq = dx * dx + dy * dy;
-			if (distSq < bestDistSq)
+			candidates.Add((other, dx * dx + dy * dy));
+		}
+
+		if (candidates.Count == 0)
+		{
+			newest.ConnectorBuilt = true;
+			newest.ConnectorRetryTicks = 0;
+			return;
+		}
+
+		candidates.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
+		for (int i = 0; i < candidates.Count; i++)
+		{
+			if (VillageFortification.TryConnectHouses(village.Biome, candidates[i].House.Origin, newest.Origin))
 			{
-				bestDistSq = distSq;
-				nearest = other.Origin;
+				newest.ConnectorBuilt = true;
+				newest.ConnectorRetryTicks = 0;
+				return;
 			}
 		}
 
-		if (nearest is Point partner)
-		{
-			VillageFortification.TryConnectHouses(village.Biome, partner, newest.Origin);
-		}
+		newest.ConnectorBuilt = false;
+		newest.ConnectorRetryTicks = ConnectorRetryDelay;
 	}
 
 	private void TryOccupy(Village village, Household household)
@@ -2099,6 +2670,7 @@ public sealed class VillageSystem : ModSystem
 	private Vector2? FindExpeditionTarget(Village village)
 	{
 		Point center = village.Bounds.Center;
+		Vector2 villagePos = new(center.X * 16f + 8f, center.Y * 16f);
 		Vector2? best = null;
 		float bestDistSq = float.PositiveInfinity;
 
@@ -2110,14 +2682,13 @@ public sealed class VillageSystem : ModSystem
 				continue;
 			}
 
-			Point enemyCenter = enemy.Bounds.Center;
-			float dx = enemyCenter.X - center.X;
-			float dy = enemyCenter.Y - center.Y;
-			float distSq = dx * dx + dy * dy;
+			Vector2 enemyTarget = FindVillageDoorstep(enemy, villagePos)
+				?? new Vector2(enemy.Bounds.Center.X * 16f + 8f, (enemy.Bounds.Center.Y + 2) * 16f);
+			float distSq = Vector2.DistanceSquared(villagePos, enemyTarget);
 			if (distSq < bestDistSq)
 			{
 				bestDistSq = distSq;
-				best = new Vector2(enemyCenter.X * 16f + 8f, (enemyCenter.Y + 2) * 16f);
+				best = enemyTarget;
 			}
 		}
 
@@ -2127,7 +2698,6 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		// If no rival village, march toward nearest active hostile player on Revenge Day.
-		Vector2 villagePos = new(center.X * 16f, center.Y * 16f);
 		foreach (Player player in Main.ActivePlayers)
 		{
 			if (!player.dead && village.HostilePlayers.Contains(player.name))
@@ -2224,7 +2794,7 @@ public sealed class VillageSystem : ModSystem
 
 	private void TrySettleHunterAtHome(Village village, Household household, bool villageAtWar)
 	{
-		if (villageAtWar || !household.Occupied || household.Role != ResidentRole.Hunter
+		if (villageAtWar || household.RespawnTicks > 0 || !household.Occupied || household.Role != ResidentRole.Hunter
 			|| !household.WorkData.ContainsKey("PendingHuntDay"))
 		{
 			return;
@@ -2272,6 +2842,7 @@ public sealed class VillageSystem : ModSystem
 			&& household.Role is ResidentRole.MeleeSoldier or ResidentRole.RangedSoldier;
 		if (!marchingSoldier)
 		{
+			ClearMarchRoute(household);
 			household.MarchPosition = null;
 			return;
 		}
@@ -2279,6 +2850,11 @@ public sealed class VillageSystem : ModSystem
 		if (FindExpeditionTarget(village) is not Vector2 marchTarget)
 		{
 			return;
+		}
+
+		if (household.MarchRepathCooldown > 0)
+		{
+			household.MarchRepathCooldown--;
 		}
 
 		NPC? resident = household.GetResident();
@@ -2289,7 +2865,14 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		Vector2 current = household.MarchPosition ?? GetInitialMarchPosition(household.Origin, marchTarget);
-		household.MarchPosition = AdvanceOfflineMarch(current, marchTarget);
+		household.MarchPosition = AdvanceOfflineMarch(household, current, marchTarget);
+	}
+
+	private static void ClearMarchRoute(Household household)
+	{
+		household.MarchWaypoints = null;
+		household.MarchWaypointIndex = 0;
+		household.MarchRepathCooldown = 0;
 	}
 
 	private static Vector2 GetInitialMarchPosition(Point origin, Vector2 marchTarget)
@@ -2309,35 +2892,47 @@ public sealed class VillageSystem : ModSystem
 			?? defaultHome;
 	}
 
-	private Vector2 AdvanceOfflineMarch(Vector2 current, Vector2 target)
+	private Vector2 AdvanceOfflineMarch(Household household, Vector2 current, Vector2 target)
 	{
 		const float marchSpeed = 1.7f;
-		float dx = target.X - current.X;
-		if (Math.Abs(dx) <= 8f)
+		if (Vector2.DistanceSquared(current, target) <= 12f * 12f)
 		{
 			return current;
 		}
 
-		int direction = dx < 0 ? -1 : 1;
-		float nextX = current.X + Math.Clamp(dx, -marchSpeed, marchSpeed);
-		int curTileX = (int)(current.X / 16f);
-		int nextTileX = (int)(nextX / 16f);
-		if (nextTileX == curTileX)
+		Point targetTile = new((int)(target.X / 16f), (int)MathF.Round(target.Y / 16f));
+		bool goalMoved = Math.Abs(targetTile.X - household.MarchGoalTile.X) > 3
+			|| Math.Abs(targetTile.Y - household.MarchGoalTile.Y) > 3;
+		if (household.MarchWaypoints is null || household.MarchWaypointIndex >= household.MarchWaypoints.Count || goalMoved)
 		{
-			return new Vector2(nextX, current.Y);
+			if (household.MarchRepathCooldown > 0)
+			{
+				return current;
+			}
+
+			List<Vector2>? planned = PlanWalkableRoute(current, target, allowDoorsAndHouseBypass: true, maxExpanded: 6000, out _);
+			if (planned is null || planned.Count == 0)
+			{
+				household.MarchWaypoints = null;
+				household.MarchWaypointIndex = 0;
+				household.MarchRepathCooldown = 60;
+				return current;
+			}
+
+			household.MarchWaypoints = planned;
+			household.MarchWaypointIndex = 0;
+			household.MarchGoalTile = targetTile;
 		}
 
-		int curTileY = (int)MathF.Round(current.Y / 16f);
+		Vector2 wp = household.MarchWaypoints[household.MarchWaypointIndex];
 		bool prevClosedDoorSolid = Main.tileSolid[TileID.ClosedDoor];
 		bool prevTallGateSolid = Main.tileSolid[TileID.TallGateClosed];
 		Main.tileSolid[TileID.ClosedDoor] = false;
 		Main.tileSolid[TileID.TallGateClosed] = false;
+		bool wpClear;
 		try
 		{
-			if (VillageResident.TryStepMarchFooting(nextTileX, curTileY, current.Y, direction, out Vector2 nextBottom))
-			{
-				return new Vector2(nextX, nextBottom.Y);
-			}
+			wpClear = HasResidentClearance(wp);
 		}
 		finally
 		{
@@ -2345,15 +2940,395 @@ public sealed class VillageSystem : ModSystem
 			Main.tileSolid[TileID.TallGateClosed] = prevTallGateSolid;
 		}
 
-		if (TryBypassVillageHouseOnStreet(nextTileX, curTileY, direction, nextX, out Vector2 streetPos))
+		if (!wpClear)
 		{
-			return streetPos;
+			household.MarchWaypoints = null;
+			household.MarchWaypointIndex = 0;
+			household.MarchRepathCooldown = 10;
+			return current;
 		}
 
-		return current;
+		Vector2 delta = wp - current;
+		float dist = delta.Length();
+		if (dist <= marchSpeed)
+		{
+			household.MarchWaypointIndex++;
+			return wp;
+		}
+
+		return current + delta * (marchSpeed / dist);
 	}
 
-	private bool TryBypassVillageHouseOnStreet(int nextTileX, int curTileY, int direction, float nextX, out Vector2 streetPos)
+	private Vector2 ResolveLiveMarchWaypoint(Household household, Vector2 currentBottom, Vector2 marchTarget)
+	{
+		Point targetTile = new((int)(marchTarget.X / 16f), (int)MathF.Round(marchTarget.Y / 16f));
+		bool goalMoved = Math.Abs(targetTile.X - household.MarchGoalTile.X) > 3
+			|| Math.Abs(targetTile.Y - household.MarchGoalTile.Y) > 3;
+		if (household.MarchWaypoints is not null && household.MarchWaypointIndex < household.MarchWaypoints.Count)
+		{
+			Vector2 activeWp = household.MarchWaypoints[household.MarchWaypointIndex];
+			if (Vector2.DistanceSquared(currentBottom, activeWp) > 72f * 72f)
+			{
+				household.MarchWaypoints = null;
+				household.MarchWaypointIndex = 0;
+			}
+		}
+
+		if ((household.MarchWaypoints is null || household.MarchWaypointIndex >= household.MarchWaypoints.Count || goalMoved)
+			&& household.MarchRepathCooldown <= 0)
+		{
+			List<Vector2>? planned = PlanWalkableRoute(currentBottom, marchTarget, allowDoorsAndHouseBypass: true, maxExpanded: 6000, out _);
+			if (planned is { Count: > 0 })
+			{
+				household.MarchWaypoints = planned;
+				household.MarchWaypointIndex = 0;
+				household.MarchGoalTile = targetTile;
+			}
+			else
+			{
+				household.MarchWaypoints = null;
+				household.MarchWaypointIndex = 0;
+				household.MarchRepathCooldown = 60;
+			}
+		}
+
+		if (household.MarchWaypoints is null || household.MarchWaypoints.Count == 0)
+		{
+			return marchTarget;
+		}
+
+		while (household.MarchWaypointIndex < household.MarchWaypoints.Count)
+		{
+			Vector2 wp = household.MarchWaypoints[household.MarchWaypointIndex];
+			if (MathF.Abs(wp.X - currentBottom.X) <= 14f && MathF.Abs(wp.Y - currentBottom.Y) <= 20f)
+			{
+				household.MarchWaypointIndex++;
+				continue;
+			}
+
+			return PickAheadWaypoint(household.MarchWaypoints, household.MarchWaypointIndex, currentBottom);
+		}
+
+		return marchTarget;
+	}
+
+	private static Vector2 PickAheadWaypoint(List<Vector2> waypoints, int index, Vector2 currentBottom)
+	{
+		Vector2 chosen = waypoints[index];
+		int dir = Math.Sign(chosen.X - currentBottom.X);
+		if (MathF.Abs(chosen.Y - currentBottom.Y) > 6f || dir == 0)
+		{
+			return chosen;
+		}
+
+		for (int look = 1; look <= 2 && index + look < waypoints.Count; look++)
+		{
+			Vector2 candidate = waypoints[index + look];
+			if (MathF.Abs(candidate.Y - chosen.Y) > 4f || Math.Sign(candidate.X - chosen.X) != dir)
+			{
+				break;
+			}
+
+			chosen = candidate;
+		}
+
+		return chosen;
+	}
+
+	private List<Vector2>? PlanWalkableRoute(Vector2 startBottom, Vector2 goalBottom, bool allowDoorsAndHouseBypass,
+		int maxExpanded, out bool reachedGoal)
+	{
+		reachedGoal = false;
+		bool prevClosedDoorSolid = Main.tileSolid[TileID.ClosedDoor];
+		bool prevTallGateSolid = Main.tileSolid[TileID.TallGateClosed];
+		if (allowDoorsAndHouseBypass)
+		{
+			Main.tileSolid[TileID.ClosedDoor] = false;
+			Main.tileSolid[TileID.TallGateClosed] = false;
+		}
+
+		try
+		{
+			if (!TryFindNearestStandingTile(startBottom, out Point startTile, out Vector2 resolvedStart)
+				|| !TryFindNearestStandingTile(goalBottom, out Point goalTile, out _))
+			{
+				return null;
+			}
+
+			if (Math.Abs(startTile.X - goalTile.X) <= 1 && Math.Abs(startTile.Y - goalTile.Y) <= 1)
+			{
+				reachedGoal = true;
+				return [];
+			}
+
+			var open = new PriorityQueue<Point, int>();
+			var gScore = new Dictionary<Point, int> { [startTile] = 0 };
+			var cameFrom = new Dictionary<Point, Point>();
+			var bottomAt = new Dictionary<Point, Vector2> { [startTile] = resolvedStart };
+			var closed = new HashSet<Point>();
+
+			open.Enqueue(startTile, Math.Abs(startTile.X - goalTile.X) + Math.Abs(startTile.Y - goalTile.Y));
+			Point bestNode = startTile;
+			int startDistSq = TileDistSq(startTile, goalTile);
+			int bestDistSq = startDistSq;
+			int expanded = 0;
+
+			while (open.Count > 0 && expanded < maxExpanded)
+			{
+				Point current = open.Dequeue();
+				if (!closed.Add(current))
+				{
+					continue;
+				}
+
+				expanded++;
+				int curDistSq = TileDistSq(current, goalTile);
+				if (curDistSq < bestDistSq)
+				{
+					bestDistSq = curDistSq;
+					bestNode = current;
+				}
+
+				if (Math.Abs(current.X - goalTile.X) <= 1 && Math.Abs(current.Y - goalTile.Y) <= 1)
+				{
+					reachedGoal = true;
+					return ReconstructWalkableRoute(cameFrom, bottomAt, current, startTile);
+				}
+
+				int curG = gScore[current];
+				Vector2 curBottom = bottomAt[current];
+
+				// 1. Horizontal, stair, slope, jump, and drop steps.
+				for (int dir = -1; dir <= 1; dir += 2)
+				{
+					int nx = current.X + dir;
+					if (nx < 40 || nx >= Main.maxTilesX - 40)
+					{
+						continue;
+					}
+
+					bool curIsPlatform = IsPlatformTile(current.X, current.Y);
+					bool steppedDirectly = false;
+					for (int dy = -3; dy <= 6; dy++)
+					{
+						int ny = current.Y + dy;
+						if (ny < 20 || ny >= Main.maxTilesY - 40)
+						{
+							continue;
+						}
+
+						if (dy == -3 && !curIsPlatform && !IsPlatformTile(nx, ny))
+						{
+							continue;
+						}
+
+						Point next = new(nx, ny);
+						if (closed.Contains(next)
+							|| !ResidentPhysics.TryStandOn(nx, ny, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+								allowPlatforms: true, out Vector2 nextBottom, dir))
+						{
+							continue;
+						}
+
+						if (dy < 0)
+						{
+							if (!HasVerticalDropClearance(curBottom.X, nextBottom.Y, curBottom.Y))
+							{
+								continue;
+							}
+						}
+						else if (dy > 0)
+						{
+							if (!HasVerticalDropClearance(nextBottom.X, curBottom.Y, nextBottom.Y))
+							{
+								continue;
+							}
+						}
+
+						steppedDirectly = true;
+						int tentativeG = curG + 1 + Math.Abs(dy);
+						if (!gScore.TryGetValue(next, out int oldG) || tentativeG < oldG)
+						{
+							gScore[next] = tentativeG;
+							cameFrom[next] = current;
+							bottomAt[next] = nextBottom;
+							open.Enqueue(next, tentativeG + Math.Abs(nx - goalTile.X) + Math.Abs(ny - goalTile.Y));
+						}
+					}
+
+					// 3. Completed village house street bypass when stepping into a completed house wall.
+					if (!steppedDirectly && allowDoorsAndHouseBypass
+						&& TryFindVillageHouseBypass(nx, current.Y, dir, out Point bypassTile, out Vector2 bypassBottom)
+						&& !closed.Contains(bypassTile))
+					{
+						int tentativeG = curG + ForestHouse.Width + 1;
+						if (!gScore.TryGetValue(bypassTile, out int oldG) || tentativeG < oldG)
+						{
+							gScore[bypassTile] = tentativeG;
+							cameFrom[bypassTile] = current;
+							bottomAt[bypassTile] = bypassBottom;
+							open.Enqueue(bypassTile, tentativeG + Math.Abs(bypassTile.X - goalTile.X) + Math.Abs(bypassTile.Y - goalTile.Y));
+						}
+					}
+				}
+
+				// 2. Pure vertical platform climb / drop in the same column.
+				for (int dy = -3; dy <= -1; dy++)
+				{
+					int ny = current.Y + dy;
+					Point next = new(current.X, ny);
+					if (ny < 20 || closed.Contains(next) || !IsPlatformTile(current.X, ny)
+						|| !ResidentPhysics.TryStandOn(current.X, ny, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+							allowPlatforms: true, out Vector2 upBottom)
+						|| !HasVerticalDropClearance(curBottom.X, upBottom.Y, curBottom.Y))
+					{
+						continue;
+					}
+
+					int tentativeG = curG + 1 - dy;
+					if (!gScore.TryGetValue(next, out int oldG) || tentativeG < oldG)
+					{
+						gScore[next] = tentativeG;
+						cameFrom[next] = current;
+						bottomAt[next] = upBottom;
+						open.Enqueue(next, tentativeG + Math.Abs(current.X - goalTile.X) + Math.Abs(ny - goalTile.Y));
+					}
+				}
+
+				if (IsPlatformTile(current.X, current.Y))
+				{
+					for (int dy = 1; dy <= 8; dy++)
+					{
+						int ny = current.Y + dy;
+						Point next = new(current.X, ny);
+						if (ny >= Main.maxTilesY - 40 || closed.Contains(next)
+							|| !ResidentPhysics.TryStandOn(current.X, ny, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+								allowPlatforms: true, out Vector2 downBottom)
+							|| !HasVerticalDropClearance(curBottom.X, curBottom.Y, downBottom.Y))
+						{
+							continue;
+						}
+
+						int tentativeG = curG + 1 + dy;
+						if (!gScore.TryGetValue(next, out int oldG) || tentativeG < oldG)
+						{
+							gScore[next] = tentativeG;
+							cameFrom[next] = current;
+							bottomAt[next] = downBottom;
+							open.Enqueue(next, tentativeG + Math.Abs(current.X - goalTile.X) + Math.Abs(ny - goalTile.Y));
+						}
+					}
+				}
+			}
+
+			if (bestNode != startTile && bestDistSq < startDistSq)
+			{
+				return ReconstructWalkableRoute(cameFrom, bottomAt, bestNode, startTile);
+			}
+
+			return null;
+		}
+		finally
+		{
+			if (allowDoorsAndHouseBypass)
+			{
+				Main.tileSolid[TileID.ClosedDoor] = prevClosedDoorSolid;
+				Main.tileSolid[TileID.TallGateClosed] = prevTallGateSolid;
+			}
+		}
+	}
+
+	private static List<Vector2> ReconstructWalkableRoute(Dictionary<Point, Point> cameFrom,
+		Dictionary<Point, Vector2> bottomAt, Point endNode, Point startNode)
+	{
+		var path = new List<Vector2>();
+		Point node = endNode;
+		while (node != startNode)
+		{
+			path.Add(bottomAt[node]);
+			if (!cameFrom.TryGetValue(node, out node))
+			{
+				break;
+			}
+		}
+
+		path.Reverse();
+		return path;
+	}
+
+	private static bool TryFindNearestStandingTile(Vector2 bottom, out Point tile, out Vector2 resolvedBottom)
+	{
+		int baseX = (int)(bottom.X / 16f);
+		int baseY = (int)MathF.Round(bottom.Y / 16f);
+		ReadOnlySpan<int> dxOffsets = [0, -1, 1, -2, 2];
+		ReadOnlySpan<int> dyOffsets = [0, 1, -1, 2, -2, 3, 4, 5, 6, -3];
+		foreach (int dx in dxOffsets)
+		{
+			foreach (int dy in dyOffsets)
+			{
+				int tx = baseX + dx;
+				int ty = baseY + dy;
+				if (WorldGen.InWorld(tx, ty, 8)
+					&& ResidentPhysics.TryStandOn(tx, ty, VillageResident.HitboxWidth, VillageResident.HitboxHeight,
+						allowPlatforms: true, out resolvedBottom))
+				{
+					tile = new Point(tx, ty);
+					return true;
+				}
+			}
+		}
+
+		tile = default;
+		resolvedBottom = default;
+		return false;
+	}
+
+	private static bool IsPlatformTile(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y, 4))
+		{
+			return false;
+		}
+
+		Tile tile = Main.tile[x, y];
+		return tile.HasUnactuatedTile
+			&& (TileID.Sets.Platforms[tile.TileType] || (Main.tileSolidTop[tile.TileType] && tile.TileFrameY == 0));
+	}
+
+	private static bool HasVerticalDropClearance(float footX, float topBottomY, float lowBottomY)
+	{
+		float startY = MathF.Min(topBottomY, lowBottomY);
+		float endY = MathF.Max(topBottomY, lowBottomY);
+		float leftX = footX - VillageResident.HitboxWidth / 2f;
+		int colX = (int)(footX / 16f);
+		for (float y = startY; y <= endY; y += 16f)
+		{
+			if (!ResidentPhysics.HasClearance(new Vector2(leftX, y - VillageResident.HitboxHeight),
+				VillageResident.HitboxWidth, VillageResident.HitboxHeight))
+			{
+				return false;
+			}
+
+			int tileY = (int)MathF.Round(y / 16f) - 1;
+			if (WorldGen.InWorld(colX, tileY, 4) && Main.tile[colX, tileY].LiquidAmount != 0
+				&& Main.tile[colX, tileY].LiquidType != LiquidID.Water)
+			{
+				return false;
+			}
+		}
+
+		return ResidentPhysics.HasClearance(new Vector2(leftX, endY - VillageResident.HitboxHeight),
+			VillageResident.HitboxWidth, VillageResident.HitboxHeight);
+	}
+
+	private static int TileDistSq(Point a, Point b)
+	{
+		int dx = a.X - b.X;
+		int dy = a.Y - b.Y;
+		return dx * dx + dy * dy;
+	}
+
+	private bool TryFindVillageHouseBypass(int nextTileX, int curTileY, int direction, out Point bypassTile, out Vector2 bypassBottom)
 	{
 		foreach (Village village in villages)
 		{
@@ -2378,13 +3353,15 @@ public sealed class VillageSystem : ModSystem
 				int farX = direction > 0 ? h.Origin.X + ForestHouse.Width : h.Origin.X - 1;
 				if (FindWorkPosition(h.Origin, farX, farX, direction) is Vector2 farBottom)
 				{
-					streetPos = new Vector2(nextX, farBottom.Y);
+					bypassBottom = farBottom;
+					bypassTile = new Point((int)(farBottom.X / 16f), (int)MathF.Round(farBottom.Y / 16f));
 					return true;
 				}
 			}
 		}
 
-		streetPos = default;
+		bypassTile = default;
+		bypassBottom = default;
 		return false;
 	}
 
@@ -2643,9 +3620,11 @@ public sealed class VillageSystem : ModSystem
 			}
 		}
 
+		Vector2? activeMarchTarget = null;
 		if (marchingSoldier && marchTarget.HasValue)
 		{
 			household.MarchPosition = resident.Bottom;
+			activeMarchTarget = ResolveLiveMarchWaypoint(household, resident.Bottom, marchTarget.Value);
 		}
 
 		Rectangle pixels = new(tiles.X * 16, tiles.Y * 16, tiles.Width * 16, tiles.Height * 16);
@@ -2657,7 +3636,7 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		household.Actor!.SetIdentity(village.Id, household.Id, household.ResidentStyle, household.VisualSeed, village.IsTown);
-		household.Actor!.SetMarchTarget(marchTarget);
+		household.Actor!.SetMarchTarget(activeMarchTarget);
 		household.Actor!.SetWork(household.Role, activeWork, pixels);
 	}
 
@@ -2869,6 +3848,8 @@ public sealed class VillageSystem : ModSystem
 		internal byte VisualSeed { get; } = visualSeed;
 		internal bool IsPioneer { get; } = isPioneer;
 		internal int Direction = direction;
+		internal List<Vector2>? RouteWaypoints;
+		internal int RouteIndex;
 		internal VillageResident? Actor;
 
 		internal NPC? GetNpc()
@@ -2925,6 +3906,8 @@ public sealed class VillageSystem : ModSystem
 		internal HouseStage Stage;
 		internal bool Occupied;
 		internal bool Revoked;
+		internal bool ConnectorBuilt;
+		internal int ConnectorRetryTicks;
 		internal double TimeRemaining = FirstStageDelay;
 		internal int RespawnTicks;
 		internal ResidentRole Role;
@@ -2933,6 +3916,10 @@ public sealed class VillageSystem : ModSystem
 		internal TagCompound WorkData = [];
 		internal Vector2? WorkTarget;
 		internal Vector2? MarchPosition;
+		internal List<Vector2>? MarchWaypoints;
+		internal int MarchWaypointIndex;
+		internal Point MarchGoalTile;
+		internal int MarchRepathCooldown;
 		internal VillageResident? Actor;
 
 		internal NPC? GetResident()

@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: 请靠近一名村落居民以记录或交付战书。
 	WarDeclarationRecorded: 已在战书上记录「{0}」，请将其交付给另一座村落的居民。
 	WarDeclarationSameVillage: 该居民属于已记录的同一村落，请交付给另一座村落的居民。
+	WarDeclarationInvalid: 战书记录的村落已失效、不在此世界，或双方已处于敌对状态。
 }
 
 Projectiles.ResidentArrow.DisplayName: 居民箭

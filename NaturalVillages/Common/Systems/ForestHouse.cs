@@ -595,10 +595,12 @@ internal static class ForestHouse
 				int worldX = origin.X + x;
 				int worldY = origin.Y + y;
 				Tile tile = Main.tile[worldX, worldY];
+				bool isPlayerWall = VillageOreHistory.HasPlayerWall(worldX, worldY);
 				bool removableTile = IsRemovableRuinTile(worldX, worldY, ruinedHouses);
 				bool removableWall = IsRemovableRuinWall(worldX, worldY, ruinedHouses);
 				bool canTrim = trimGrowth && x >= 0 && IsFrame(x, y) && IsWildGrowth(worldX, worldY, tile);
-				if ((!removableWall && !VillageBiomeCatalog.IsBackgroundForBiome(tile, biome))
+				if (isPlayerWall
+					|| (!removableWall && !VillageBiomeCatalog.IsBackgroundForBiome(tile, biome))
 					|| HasOtherObstruction(tile)
 					|| (tile.HasTile && !canTrim && !removableTile))
 				{
@@ -614,8 +616,9 @@ internal static class ForestHouse
 			{
 				for (int y = bounds.Top; y < bounds.Bottom; y++)
 				{
-					if (!IsRemovableRuinWall(x, y, ruinedHouses)
-						&& !VillageBiomeCatalog.IsBackgroundForBiome(Main.tile[x, y], biome))
+					if (VillageOreHistory.HasPlayerWall(x, y)
+						|| (!IsRemovableRuinWall(x, y, ruinedHouses)
+							&& !VillageBiomeCatalog.IsBackgroundForBiome(Main.tile[x, y], biome)))
 					{
 						return false;
 					}
@@ -668,7 +671,9 @@ internal static class ForestHouse
 			for (int y = origin.Y + Height; y < ground; y++)
 			{
 				Tile tile = Main.tile[x, y];
-				bool plannedPost = existingPosts && IsSolidFrameBlock(tile, postTile);
+				bool isPlayerWall = VillageOreHistory.HasPlayerWall(x, y);
+				bool isPlayerTile = VillageOreHistory.HasPlayerTile(x, y);
+				bool plannedPost = existingPosts && !isPlayerTile && IsSolidFrameBlock(tile, postTile);
 				bool removableTile = stage == HouseStage.Frame && IsRemovableRuinTile(x, y, ruinedHouses);
 				bool removableWall = stage == HouseStage.Frame && IsRemovableRuinWall(x, y, ruinedHouses);
 				bool canTrim = trimGrowth && stage == HouseStage.Frame && IsWildGrowth(x, y, tile);
@@ -676,7 +681,8 @@ internal static class ForestHouse
 				bool validBackground = strictGround
 					? VillageBiomeCatalog.IsBackgroundForBiome(tile, biome)
 					: VillageBiomeCatalog.IsConstructionBackgroundForBlueprint(tile, blueprint);
-				if ((!removableWall && !validBackground)
+				if (isPlayerWall
+					|| (!removableWall && !validBackground)
 					|| obstruction
 					|| (tile.HasTile && !plannedPost && !canTrim && !removableTile)
 					|| (stage > HouseStage.Frame && !plannedPost))
@@ -765,16 +771,18 @@ internal static class ForestHouse
 				}
 
 				ushort plannedWall = IsInterior(x, y) ? GetPlannedWall(x, y, blueprint) : WallID.None;
+				bool isPlayerTile = VillageOreHistory.HasPlayerTile(worldX, worldY);
+				bool isPlayerWall = VillageOreHistory.HasPlayerWall(worldX, worldY);
 				bool removableTile = stage == HouseStage.Frame && IsRemovableRuinTile(worldX, worldY, ruinedHouses);
 				bool removableWall = stage == HouseStage.Frame && IsRemovableRuinWall(worldX, worldY, ruinedHouses);
 				bool canTrim = trimGrowth && stage == HouseStage.Frame && frame && IsWildGrowth(worldX, worldY, tile);
-				bool validPlannedTile = frame
+				bool validPlannedTile = !isPlayerTile && (frame
 					? IsSolidFrameBlock(tile, (ushort)plannedTile)
-					: tile.HasUnactuatedTile && tile.TileType == plannedTile;
-				bool wallAllowed = stage == HouseStage.Furnishings && plannedWall != WallID.None
+					: tile.HasUnactuatedTile && tile.TileType == plannedTile);
+				bool wallAllowed = !isPlayerWall && (stage == HouseStage.Furnishings && plannedWall != WallID.None
 					? tile.WallType == plannedWall
 					: removableWall || VillageBiomeCatalog.IsConstructionBackgroundForBlueprint(tile, blueprint)
-						|| stage >= HouseStage.Walls && tile.WallType == plannedWall;
+						|| stage >= HouseStage.Walls && tile.WallType == plannedWall);
 				if ((tile.HasTile && !validPlannedTile && !canTrim && !removableTile)
 					|| (frame && stage > HouseStage.Frame && !validPlannedTile)
 					|| !wallAllowed)
@@ -819,31 +827,34 @@ internal static class ForestHouse
 			DemolishRuinsInFootprint(origin, blueprint, ruinedHouses);
 		}
 
-		foreach (int postColumn in PostColumns)
+		using (VillageOreHistory.BeginVillagePlacement())
 		{
-			int x = origin.X + postColumn;
-			int ground = FindSiteGroundY(x, origin, blueprint);
-			if (ground < 0)
+			foreach (int postColumn in PostColumns)
 			{
-				return false;
-			}
-
-			for (int y = ground - 1; y >= origin.Y + Height; y--)
-			{
-				if (!PlaceSolidBlock(x, y, postTile, trimGrowth))
+				int x = origin.X + postColumn;
+				int ground = FindSiteGroundY(x, origin, blueprint);
+				if (ground < 0)
 				{
 					return false;
 				}
-			}
-		}
 
-		for (int y = Height - 1; y >= 0; y--)
-		{
-			for (int x = 0; x < Width; x++)
-			{
-				if (IsFrame(x, y) && !PlaceSolidBlock(origin.X + x, origin.Y + y, GetPlannedFrameTile(x, y, blueprint), trimGrowth))
+				for (int y = ground - 1; y >= origin.Y + Height; y--)
 				{
-					return false;
+					if (!PlaceSolidBlock(x, y, postTile, trimGrowth))
+					{
+						return false;
+					}
+				}
+			}
+
+			for (int y = Height - 1; y >= 0; y--)
+			{
+				for (int x = 0; x < Width; x++)
+				{
+					if (IsFrame(x, y) && !PlaceSolidBlock(origin.X + x, origin.Y + y, GetPlannedFrameTile(x, y, blueprint), trimGrowth))
+					{
+						return false;
+					}
 				}
 			}
 		}
@@ -906,6 +917,7 @@ internal static class ForestHouse
 					{
 						Tile tile = Main.tile[x, y];
 						tile.WallType = WallID.None;
+						VillageOreHistory.ClearWallRecord(x, y);
 						WorldGen.SquareWallFrame(x, y);
 					}
 				}
@@ -930,36 +942,55 @@ internal static class ForestHouse
 			WorldGen.PlaceTile(x, y, blockType, mute: true);
 		}
 
-		return IsSolidFrameBlock(tile, blockType);
+		if (IsSolidFrameBlock(tile, blockType))
+		{
+			if (VillageOreHistory.PlacingVillageContent && !VillageOreHistory.HasPlayerTile(x, y))
+			{
+				VillageOreHistory.RecordVillageTile(x, y);
+			}
+
+			return true;
+		}
+
+		return false;
 	}
 
 	private static bool BuildWalls(Point origin, HouseBlueprint blueprint)
 	{
-		bool underground = VillageBiomeCatalog.IsUndergroundLayer(blueprint.Primary);
-		for (int y = 1; y < Height - 1; y++)
+		using (VillageOreHistory.BeginVillagePlacement())
 		{
-			for (int x = 1; x < Width - 1; x++)
+			for (int y = 1; y < Height - 1; y++)
 			{
-				int worldX = origin.X + x;
-				int worldY = origin.Y + y;
-				ushort targetWall = GetPlannedWall(x, y, blueprint);
-				if (Main.tile[worldX, worldY].WallType == WallID.None)
+				for (int x = 1; x < Width - 1; x++)
 				{
-					WorldGen.PlaceWall(worldX, worldY, targetWall, mute: true);
-				}
-				else if (underground || VillageBiomeCatalog.IsConstructionBackgroundForBlueprint(Main.tile[worldX, worldY], blueprint))
-				{
-					Tile tile = Main.tile[worldX, worldY];
-					tile.WallType = targetWall;
-					tile.WallColor = PaintID.None;
-					tile.IsWallInvisible = false;
-					tile.IsWallFullbright = false;
-					WorldGen.SquareWallFrame(worldX, worldY);
-				}
+					int worldX = origin.X + x;
+					int worldY = origin.Y + y;
+					ushort targetWall = GetPlannedWall(x, y, blueprint);
+					if (Main.tile[worldX, worldY].WallType == WallID.None)
+					{
+						WorldGen.PlaceWall(worldX, worldY, targetWall, mute: true);
+					}
+					else if (!VillageOreHistory.HasPlayerWall(worldX, worldY)
+						&& VillageBiomeCatalog.IsConstructionBackgroundForBlueprint(Main.tile[worldX, worldY], blueprint))
+					{
+						Tile tile = Main.tile[worldX, worldY];
+						tile.WallType = targetWall;
+						tile.WallColor = PaintID.None;
+						tile.IsWallInvisible = false;
+						tile.IsWallFullbright = false;
+						VillageOreHistory.RecordVillageWall(worldX, worldY);
+						WorldGen.SquareWallFrame(worldX, worldY);
+					}
 
-				if (Main.tile[worldX, worldY].WallType != targetWall)
-				{
-					return false;
+					if (Main.tile[worldX, worldY].WallType != targetWall)
+					{
+						return false;
+					}
+
+					if (!VillageOreHistory.HasPlayerWall(worldX, worldY))
+					{
+						VillageOreHistory.RecordVillageWall(worldX, worldY);
+					}
 				}
 			}
 		}
@@ -970,20 +1001,23 @@ internal static class ForestHouse
 	private static bool BuildFurnishings(Point origin, HouseBlueprint blueprint)
 	{
 		bool doorOpen = !GetOpenDoorBounds(origin).IsEmpty;
-		foreach (Furnishing furnishing in Furniture)
+		using (VillageOreHistory.BeginVillagePlacement())
 		{
-			if (furnishing.Type == TileID.ClosedDoor && doorOpen)
+			foreach (Furnishing furnishing in Furniture)
 			{
-				continue;
+				if (furnishing.Type == TileID.ClosedDoor && doorOpen)
+				{
+					continue;
+				}
+
+				if (!PlaceFurniture(origin, furnishing))
+				{
+					return false;
+				}
 			}
 
-			if (!PlaceFurniture(origin, furnishing))
-			{
-				return false;
-			}
+			return TryPlaceBanner(origin, blueprint.Primary);
 		}
-
-		return TryPlaceBanner(origin, blueprint.Primary);
 	}
 
 	internal static ushort GetPlannedFrameTile(int x, int y, HouseBlueprint blueprint)
@@ -1067,8 +1101,22 @@ internal static class ForestHouse
 		}
 
 		int style = VillageBanner.StyleForBiome(biome);
-		WorldGen.PlaceObject(x, topY, ModContent.TileType<VillageBanner>(), mute: true, style: style);
-		return HasBanner(origin);
+		using (VillageOreHistory.BeginVillagePlacement())
+		{
+			WorldGen.PlaceObject(x, topY, ModContent.TileType<VillageBanner>(), mute: true, style: style);
+		}
+
+		if (HasBanner(origin))
+		{
+			for (int dy = 0; dy < BannerHeight; dy++)
+			{
+				VillageOreHistory.RecordVillageTile(x, topY + dy);
+			}
+
+			return true;
+		}
+
+		return false;
 	}
 
 	private static Rectangle GetOpenDoorBounds(Point origin)
@@ -1219,14 +1267,34 @@ internal static class ForestHouse
 		}
 
 		TileObjectData? data = TileObjectData.GetTileData(furniture.Type, 0);
+		bool ok;
 		if (data is null)
 		{
 			WorldGen.PlaceTile(bounds.X, bounds.Y, furniture.Type, mute: true);
 			Tile tile = Main.tile[bounds.X, bounds.Y];
-			return tile.HasTile && tile.TileType == furniture.Type;
+			ok = tile.HasTile && tile.TileType == furniture.Type;
+		}
+		else
+		{
+			ok = WorldGen.PlaceObject(bounds.X + data.Origin.X, bounds.Y + data.Origin.Y, furniture.Type, mute: true);
 		}
 
-		return WorldGen.PlaceObject(bounds.X + data.Origin.X, bounds.Y + data.Origin.Y, furniture.Type, mute: true);
+		if (ok)
+		{
+			for (int y = bounds.Top; y < bounds.Bottom; y++)
+			{
+				for (int x = bounds.Left; x < bounds.Right; x++)
+				{
+					Tile tile = Main.tile[x, y];
+					if (tile.HasUnactuatedTile && tile.TileType == furniture.Type)
+					{
+						VillageOreHistory.RecordVillageTile(x, y);
+					}
+				}
+			}
+		}
+
+		return ok;
 	}
 
 	internal static bool IsRemovableRuinTile(int worldX, int worldY, IReadOnlyList<RuinedHouse>? ruinedHouses) =>
@@ -1253,12 +1321,20 @@ internal static class ForestHouse
 		}
 
 		int bannerType = ModContent.TileType<VillageBanner>();
+		bool confirmedVillageTile = VillageOreHistory.IsConfirmedVillageTile(worldX, worldY);
 		for (int i = 0; i < ruinedHouses!.Count; i++)
 		{
 			RuinedHouse ruin = ruinedHouses[i];
-			if (GetOpenDoorBounds(ruin.Origin).Contains(worldX, worldY))
+			if (GetOpenDoorBounds(ruin.Origin).Contains(worldX, worldY)
+				&& !VillageOreHistory.HasPlayerTile(worldX, worldY)
+				&& VillageOreHistory.IsConfirmedVillageTile(ruin.Origin.X, worldY))
 			{
 				return true;
+			}
+
+			if (!confirmedVillageTile)
+			{
+				continue;
 			}
 
 			int relX = worldX - ruin.Origin.X;
@@ -1288,6 +1364,11 @@ internal static class ForestHouse
 				return true;
 			}
 
+			if (relX == 10 && relY == Height - 4 && tile.HasUnactuatedTile && tile.TileType == TileID.Torches)
+			{
+				return true;
+			}
+
 			if (relX == Width - 2 && relY == Home.Y - 1 && tile.HasUnactuatedTile && tile.TileType == TileID.ClayPot)
 			{
 				return true;
@@ -1306,7 +1387,8 @@ internal static class ForestHouse
 
 	private static bool IsRemovableRuinStructure(int worldX, int worldY, IReadOnlyList<RuinedHouse>? ruinedHouses)
 	{
-		if (!CanInspectRuinTile(worldX, worldY, ruinedHouses, out Tile tile))
+		if (!CanInspectRuinTile(worldX, worldY, ruinedHouses, out Tile tile)
+			|| !VillageOreHistory.IsConfirmedVillageTile(worldX, worldY))
 		{
 			return false;
 		}
@@ -1335,9 +1417,16 @@ internal static class ForestHouse
 
 	private static bool IsRemovableRuinOpenDoor(int worldX, int worldY, IReadOnlyList<RuinedHouse> ruinedHouses)
 	{
+		if (VillageOreHistory.HasPlayerTile(worldX, worldY))
+		{
+			return false;
+		}
+
 		for (int i = 0; i < ruinedHouses.Count; i++)
 		{
-			if (GetOpenDoorBounds(ruinedHouses[i].Origin).Contains(worldX, worldY))
+			RuinedHouse ruin = ruinedHouses[i];
+			if (GetOpenDoorBounds(ruin.Origin).Contains(worldX, worldY)
+				&& VillageOreHistory.IsConfirmedVillageTile(ruin.Origin.X, worldY))
 			{
 				return true;
 			}
@@ -1348,7 +1437,8 @@ internal static class ForestHouse
 
 	internal static bool IsRemovableRuinWall(int worldX, int worldY, IReadOnlyList<RuinedHouse>? ruinedHouses)
 	{
-		if (ruinedHouses is null || ruinedHouses.Count == 0 || !WorldGen.InWorld(worldX, worldY, 2))
+		if (ruinedHouses is null || ruinedHouses.Count == 0 || !WorldGen.InWorld(worldX, worldY, 2)
+			|| !VillageOreHistory.IsConfirmedVillageWall(worldX, worldY))
 		{
 			return false;
 		}
@@ -1371,6 +1461,105 @@ internal static class ForestHouse
 		}
 
 		return false;
+	}
+
+	internal static void PruneOrSeedHouseholdOwnership(Point origin, HouseBlueprint blueprint, bool seedMissing)
+	{
+		int maxPostDepth = blueprint.Primary == VillageBiome.Ocean ? OceanStiltDepth : FoundationDepth;
+		ushort postTile = VillageBiomeCatalog.Get(blueprint.Primary).FrameTile;
+		int bannerType = ModContent.TileType<VillageBanner>();
+		for (int y = 0; y < Height + maxPostDepth; y++)
+		{
+			for (int x = 0; x < Width; x++)
+			{
+				int worldX = origin.X + x;
+				int worldY = origin.Y + y;
+				if (!WorldGen.InWorld(worldX, worldY, 2))
+				{
+					continue;
+				}
+
+				Tile tile = Main.tile[worldX, worldY];
+				Point pt = new(worldX, worldY);
+				if (IsInterior(x, y))
+				{
+					ushort plannedWall = GetPlannedWall(x, y, blueprint);
+					bool matchesWall = tile.WallType == plannedWall && tile.WallColor == PaintID.None
+						&& !tile.IsWallInvisible && !tile.IsWallFullbright;
+					if (seedMissing)
+					{
+						if (matchesWall && !VillageOreHistory.HasPlayerWall(worldX, worldY))
+						{
+							VillageOreHistory.RecordVillageWall(worldX, worldY);
+						}
+					}
+					else if (!matchesWall)
+					{
+						VillageOreHistory.VillageWalls.Remove(pt);
+					}
+				}
+
+				bool matchesTile = false;
+				if (tile.HasTile && tile.TileColor == PaintID.None && !tile.IsTileInvisible && !tile.IsTileFullbright)
+				{
+					if (y < Height && IsFrame(x, y) && IsSolidFrameBlock(tile, GetPlannedFrameTile(x, y, blueprint)))
+					{
+						matchesTile = true;
+					}
+					else if (y >= Height && (x == PostColumns[0] || x == PostColumns[1]) && IsSolidFrameBlock(tile, postTile))
+					{
+						matchesTile = true;
+					}
+					else if (y < Height)
+					{
+						if (x == 0 && y >= DoorTop && y < DoorTop + 3 && tile.TileType is TileID.ClosedDoor or TileID.OpenDoor)
+						{
+							matchesTile = true;
+						}
+						else if (x == BannerOffset.X && y >= BannerOffset.Y && y < BannerOffset.Y + BannerHeight && tile.TileType == bannerType)
+						{
+							matchesTile = true;
+						}
+						else if (x == 10 && y == Height - 4 && tile.TileType == TileID.Torches)
+						{
+							matchesTile = true;
+						}
+						else if (x == Width - 2 && y == Home.Y - 1 && tile.TileType == TileID.ClayPot)
+						{
+							matchesTile = true;
+						}
+						else if (x == Width - 2 && y == Home.Y - 2
+							&& tile.TileType is TileID.ImmatureHerbs or TileID.MatureHerbs or TileID.BloomingHerbs)
+						{
+							matchesTile = true;
+						}
+						else
+						{
+							foreach (Furnishing f in Furniture)
+							{
+								if (f.Type != TileID.ClosedDoor && f.Bounds.Contains(x, y) && tile.TileType == f.Type)
+								{
+									matchesTile = true;
+									break;
+								}
+							}
+						}
+					}
+				}
+
+				if (seedMissing)
+				{
+					if (matchesTile && !VillageOreHistory.IsPlayerModifiedTileOrWall(worldX, worldY))
+					{
+						VillageOreHistory.RecordVillageTile(worldX, worldY);
+					}
+				}
+				else if (!matchesTile)
+				{
+					VillageOreHistory.VillageTiles.Remove(pt);
+				}
+			}
+		}
 	}
 
 	private static bool IsProtectedChestTile(int x, int y)

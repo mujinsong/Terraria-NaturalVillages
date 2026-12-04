@@ -7,6 +7,7 @@ using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 using Terraria.ObjectData;
+using Terraria.WorldBuilding;
 
 namespace NaturalVillages.Common.Systems;
 
@@ -101,9 +102,14 @@ internal static class VillageLivelihood
 		Tile potTile = Main.tile[pot.X, pot.Y];
 		if (!potTile.HasTile && CanPlaceAt(pot.X, pot.Y, allowHouseWall: true) && !PlayerIn(new Rectangle(pot.X, pot.Y, 1, 1)))
 		{
-			WorldGen.PlaceTile(pot.X, pot.Y, TileID.ClayPot, mute: true);
+			using (VillageOreHistory.BeginVillagePlacement())
+			{
+				WorldGen.PlaceTile(pot.X, pot.Y, TileID.ClayPot, mute: true);
+			}
+
 			if (potTile.HasTile && potTile.TileType == TileID.ClayPot)
 			{
+				VillageOreHistory.RecordVillageTile(pot.X, pot.Y);
 				state["PotPlaced"] = true;
 				SyncTiles(new Rectangle(pot.X, pot.Y, 1, 1));
 			}
@@ -131,7 +137,10 @@ internal static class VillageLivelihood
 			VillageOreHistory.PlacingVillageCrop = true;
 			try
 			{
-				WorldGen.PlaceAlch(pot.X, cropY, style);
+				using (VillageOreHistory.BeginVillagePlacement())
+				{
+					WorldGen.PlaceAlch(pot.X, cropY, style);
+				}
 			}
 			finally
 			{
@@ -141,6 +150,7 @@ internal static class VillageLivelihood
 			VillageOreHistory.PlayerCrops.Remove(new Point(pot.X, cropY));
 			if (IsOwnCrop(pot.X, cropY, crop, style))
 			{
+				VillageOreHistory.RecordVillageTile(pot.X, cropY);
 				state["Herb"] = herb;
 				SyncTiles(cropArea);
 				completed = true;
@@ -188,7 +198,7 @@ internal static class VillageLivelihood
 			int py = state.GetInt("PumpkinY");
 			int stage = state.GetInt("PumpkinStage");
 			Rectangle patch = new(px, py - 1, 2, 2);
-			if (!WorldGen.InWorld(px, py, 6) || !HasTiles(patch, TileID.Pumpkins))
+			if (!WorldGen.InWorld(px, py, 6) || !IsOwnPumpkin(patch))
 			{
 				state.Remove("PumpkinX");
 				state.Remove("PumpkinY");
@@ -196,18 +206,23 @@ internal static class VillageLivelihood
 				return false;
 			}
 
-			if (stage < 1)
+			bool mature = IsMaturePumpkin(patch);
+			if (!mature || stage < 1)
 			{
+				if (!mature)
+				{
+					SetPumpkinMature(patch);
+					SyncTiles(patch);
+				}
+
 				state["PumpkinStage"] = 1;
 				completed = true;
 				workPoint = Feet(px, py + 1);
 				return true;
 			}
 
-			if (TryDepositItem(house, state, ItemID.Pumpkin))
+			if (TryHarvestPumpkin(px, py, patch, house, state))
 			{
-				WorldGen.KillTile(px, py, noItem: true);
-				SyncTiles(patch);
 				state.Remove("PumpkinX");
 				state.Remove("PumpkinY");
 				state.Remove("PumpkinStage");
@@ -238,6 +253,8 @@ internal static class VillageLivelihood
 			{
 				Rectangle patch = new(x, y - 1, 2, 2);
 				if (!WorldGen.InWorld(x, y, 8) || IntersectsPlot(patch, reservedPlots)
+					|| VillageBiomeCatalog.IsProtectedStructureNear(patch)
+					|| !VillageSystem.CanPlaceInStructures(GenVars.structures, patch, padding: 2)
 					|| PlayerIn(patch)
 					|| !IsGrassSoil(x, y + 1) || !IsGrassSoil(x + 1, y + 1)
 					|| !HasClearSpace(patch, allowHouseWall: false, allowWildGrowth: true))
@@ -254,8 +271,32 @@ internal static class VillageLivelihood
 					}
 				}
 
-				if (WorldGen.PlaceObject(x, y, TileID.Pumpkins, mute: true) && HasTiles(patch, TileID.Pumpkins))
+				bool placed;
+				bool prevPlacingCrop = VillageOreHistory.PlacingVillageCrop;
+				VillageOreHistory.PlacingVillageCrop = true;
+				try
 				{
+					using (VillageOreHistory.BeginVillagePlacement())
+					{
+						placed = WorldGen.PlaceObject(x, y, TileID.Pumpkins, mute: true);
+					}
+				}
+				finally
+				{
+					VillageOreHistory.PlacingVillageCrop = prevPlacingCrop;
+				}
+
+				if (placed && HasTiles(patch, TileID.Pumpkins))
+				{
+					for (int tx = patch.Left; tx < patch.Right; tx++)
+					{
+						for (int ty = patch.Top; ty < patch.Bottom; ty++)
+						{
+							VillageOreHistory.RecordVillageTile(tx, ty);
+							VillageOreHistory.PlayerCrops.Remove(new Point(tx, ty));
+						}
+					}
+
 					SyncTiles(patch);
 					state["PumpkinX"] = x;
 					state["PumpkinY"] = y;
@@ -268,6 +309,118 @@ internal static class VillageLivelihood
 		}
 
 		return false;
+	}
+
+	private static bool IsOwnPumpkin(Rectangle patch)
+	{
+		if (!HasTiles(patch, TileID.Pumpkins))
+		{
+			return false;
+		}
+
+		Tile topLeft = Main.tile[patch.X, patch.Y];
+		if (topLeft.TileFrameX < 0 || topLeft.TileFrameX % 36 != 0 || topLeft.TileFrameY < 0 || topLeft.TileFrameY % 36 != 0)
+		{
+			return false;
+		}
+
+		for (int dx = 0; dx < 2; dx++)
+		{
+			for (int dy = 0; dy < 2; dy++)
+			{
+				int tx = patch.X + dx;
+				int ty = patch.Y + dy;
+				Tile tile = Main.tile[tx, ty];
+				if (!IsUnmarked(tile)
+					|| tile.TileFrameX != topLeft.TileFrameX + dx * 18
+					|| tile.TileFrameY != topLeft.TileFrameY + dy * 18
+					|| !VillageOreHistory.IsConfirmedVillageTile(tx, ty))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static bool IsMaturePumpkin(Rectangle patch) =>
+		Main.tile[patch.X, patch.Y].TileFrameX >= 144;
+
+	private static void SetPumpkinMature(Rectangle patch)
+	{
+		for (int dy = 0; dy < 2; dy++)
+		{
+			int ty = patch.Y + dy;
+			Main.tile[patch.X, ty].TileFrameX = 144;
+			Main.tile[patch.X + 1, ty].TileFrameX = 162;
+		}
+	}
+
+	private static bool TryHarvestPumpkin(int px, int py, Rectangle patch, Point house, TagCompound state)
+	{
+		if (PlayerIn(patch)
+			|| VillageBiomeCatalog.IsProtectedStructureNear(patch, margin: 0)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, patch, padding: 0))
+		{
+			return false;
+		}
+
+		int index = GetOutputChest(house, state);
+		if (index < 0 || Chest.UsingChest(index) >= 0)
+		{
+			return false;
+		}
+
+		Item? target = FindDepositSlot(index, ItemID.Pumpkin);
+		if (target is null)
+		{
+			return false;
+		}
+
+		WorldGen.KillTile(px, py, noItem: true);
+		for (int tx = patch.Left; tx < patch.Right; tx++)
+		{
+			for (int ty = patch.Top; ty < patch.Bottom; ty++)
+			{
+				if (Main.tile[tx, ty].HasTile)
+				{
+					return false;
+				}
+			}
+		}
+
+		if (target.IsAir)
+		{
+			target.SetDefaults(ItemID.Pumpkin);
+			target.stack = 1;
+		}
+		else
+		{
+			target.stack++;
+		}
+
+		SyncTiles(patch);
+		return true;
+	}
+
+	private static Item? FindDepositSlot(int chestIndex, int itemType)
+	{
+		Item? empty = null;
+		foreach (Item item in Main.chest[chestIndex].item)
+		{
+			if (!item.IsAir && item.type == itemType && item.stack < item.maxStack)
+			{
+				return item;
+			}
+
+			if (item.IsAir && empty is null)
+			{
+				empty = item;
+			}
+		}
+
+		return empty;
 	}
 
 	private static bool IsGrassSoil(int x, int y)
@@ -322,6 +475,7 @@ internal static class VillageLivelihood
 
 	private static bool IsOwnCrop(int x, int y, Tile tile, int style) =>
 		!VillageOreHistory.PlayerCrops.Contains(new Point(x, y))
+		&& !VillageOreHistory.HasPlayerTile(x, y)
 		&& tile.HasUnactuatedTile && tile.TileType is TileID.ImmatureHerbs or TileID.MatureHerbs or TileID.BloomingHerbs
 		&& tile.TileFrameX / 18 == style && IsUnmarked(tile);
 
@@ -608,6 +762,8 @@ internal static class VillageLivelihood
 						pen = new Rectangle(x, y - data.Height, data.Width, data.Height);
 						if (!WorldGen.InWorld(pen.Left, pen.Top, 8) || !WorldGen.InWorld(pen.Right, pen.Bottom, 8)
 							|| !territory.Contains(pen) || IntersectsPlot(pen, reservedPlots)
+							|| VillageBiomeCatalog.IsProtectedStructureNear(pen)
+							|| !VillageSystem.CanPlaceInStructures(GenVars.structures, pen, padding: 2)
 							|| IsBlockedByOtherHouse(house, pen, side, reservedPlots)
 							|| !HasClearSpace(pen, allowHouseWall: false, allowWildGrowth: true)
 							|| !HasSolidFloor(pen, naturalOnly: true))
@@ -633,9 +789,22 @@ internal static class VillageLivelihood
 							}
 						}
 
-						if (WorldGen.PlaceObject(originX, originY, type, mute: true)
-							&& HasTiles(pen, type))
+						bool placedCage;
+						using (VillageOreHistory.BeginVillagePlacement())
 						{
+							placedCage = WorldGen.PlaceObject(originX, originY, type, mute: true);
+						}
+
+						if (placedCage && HasTiles(pen, type))
+						{
+							for (int cx = pen.Left; cx < pen.Right; cx++)
+							{
+								for (int cy = pen.Top; cy < pen.Bottom; cy++)
+								{
+									VillageOreHistory.RecordVillageTile(cx, cy);
+								}
+							}
+
 							SyncTiles(pen);
 							return true;
 						}
@@ -830,7 +999,10 @@ internal static class VillageLivelihood
 			VillageOreHistory.PlacingVillageChest = true;
 			try
 			{
-				index = WorldGen.PlaceChest(candidateX, floor - 1);
+				using (VillageOreHistory.BeginVillagePlacement())
+				{
+					index = WorldGen.PlaceChest(candidateX, floor - 1);
+				}
 			}
 			finally
 			{
@@ -906,13 +1078,27 @@ internal static class VillageLivelihood
 			return false;
 		}
 
-		WorldGen.PlaceTile(torchX, elevatedY, TileID.Torches, mute: true);
+		using (VillageOreHistory.BeginVillagePlacement())
+		{
+			WorldGen.PlaceTile(torchX, elevatedY, TileID.Torches, mute: true);
+		}
+
 		if (!Main.tile[torchX, elevatedY].HasTile || Main.tile[torchX, elevatedY].TileType != TileID.Torches)
 		{
-			WorldGen.PlaceTile(torchX, torchY, TileID.Torches, mute: true);
+			using (VillageOreHistory.BeginVillagePlacement())
+			{
+				WorldGen.PlaceTile(torchX, torchY, TileID.Torches, mute: true);
+			}
+
+			if (Main.tile[torchX, torchY].HasTile && Main.tile[torchX, torchY].TileType == TileID.Torches)
+			{
+				VillageOreHistory.RecordVillageTile(torchX, torchY);
+			}
+
 			return false;
 		}
 
+		VillageOreHistory.RecordVillageTile(torchX, elevatedY);
 		SyncTiles(new Rectangle(torchX, elevatedY, 1, 3));
 		return HasClearSpace(bounds, allowHouseWall: true);
 	}
@@ -1041,16 +1227,143 @@ public sealed class VillageOreHistory : ModSystem
 	internal static readonly HashSet<Point> PlayerOre = new();
 	internal static readonly HashSet<Point> PlayerCrops = new();
 	internal static readonly HashSet<Point> PlayerChests = new();
+	internal static readonly HashSet<Point> PlayerTiles = new();
+	internal static readonly HashSet<Point> PlayerWalls = new();
+	internal static readonly HashSet<Point> VillageTiles = new();
+	internal static readonly HashSet<Point> VillageWalls = new();
 	internal static bool PlacingVillageCrop;
 	internal static bool PlacingVillageChest;
+	internal static bool PlacingVillageContent;
+	internal static bool NeedsLegacyOwnershipSeed;
+
+	internal readonly struct VillagePlacementScope(bool previous) : IDisposable
+	{
+		public void Dispose() => PlacingVillageContent = previous;
+	}
+
+	internal static VillagePlacementScope BeginVillagePlacement()
+	{
+		bool previous = PlacingVillageContent;
+		PlacingVillageContent = true;
+		return new VillagePlacementScope(previous);
+	}
+
+	internal static bool HasPlayerTile(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y))
+		{
+			return false;
+		}
+
+		Point pt = new(x, y);
+		if (!Main.tile[x, y].HasTile)
+		{
+			PlayerTiles.Remove(pt);
+			return false;
+		}
+
+		return PlayerTiles.Contains(pt);
+	}
+
+	internal static bool HasPlayerWall(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y))
+		{
+			return false;
+		}
+
+		Point pt = new(x, y);
+		if (Main.tile[x, y].WallType == WallID.None)
+		{
+			PlayerWalls.Remove(pt);
+			return false;
+		}
+
+		return PlayerWalls.Contains(pt);
+	}
+
+	internal static bool IsConfirmedVillageTile(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y) || !Main.tile[x, y].HasTile)
+		{
+			return false;
+		}
+
+		Point pt = new(x, y);
+		return VillageTiles.Contains(pt)
+			&& !HasPlayerTile(x, y)
+			&& !PlayerOre.Contains(pt)
+			&& !PlayerCrops.Contains(pt)
+			&& !PlayerChests.Contains(pt);
+	}
+
+	internal static bool IsConfirmedVillageWall(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y) || Main.tile[x, y].WallType == WallID.None)
+		{
+			return false;
+		}
+
+		Point pt = new(x, y);
+		return VillageWalls.Contains(pt) && !HasPlayerWall(x, y);
+	}
+
+	internal static bool IsPlayerModifiedTileOrWall(int x, int y)
+	{
+		if (HasPlayerTile(x, y) || HasPlayerWall(x, y))
+		{
+			return true;
+		}
+
+		if (!WorldGen.InWorld(x, y) || !Main.tile[x, y].HasTile)
+		{
+			return false;
+		}
+
+		Point pt = new(x, y);
+		return PlayerOre.Contains(pt) || PlayerCrops.Contains(pt) || PlayerChests.Contains(pt);
+	}
+
+	internal static void RecordVillageTile(int x, int y)
+	{
+		Point pt = new(x, y);
+		VillageTiles.Add(pt);
+		PlayerTiles.Remove(pt);
+	}
+
+	internal static void RecordVillageWall(int x, int y)
+	{
+		Point pt = new(x, y);
+		VillageWalls.Add(pt);
+		PlayerWalls.Remove(pt);
+	}
+
+	internal static void RecordPlayerWall(int x, int y)
+	{
+		Point pt = new(x, y);
+		PlayerWalls.Add(pt);
+		VillageWalls.Remove(pt);
+	}
+
+	internal static void ClearWallRecord(int x, int y)
+	{
+		Point pt = new(x, y);
+		PlayerWalls.Remove(pt);
+		VillageWalls.Remove(pt);
+	}
 
 	public override void Load()
 	{
 		// PlaceInWorld runs only for the local client, so observe the authoritative tile mutations.
 		On_WorldGen.PlaceTile += TrackPlacedOre;
+		On_WorldGen.PlaceObject += TrackPlacedObject;
+		On_WorldGen.PlacePumpkin += TrackPlacedPumpkin;
 		On_WorldGen.PlaceAlch += TrackPlacedAlch;
 		On_WorldGen.ReplaceTile += TrackReplacedOre;
 		On_WorldGen.KillTile += TrackKilledOre;
+		On_WorldGen.PlaceWall += TrackPlacedWall;
+		On_WorldGen.ReplaceWall += TrackReplacedWall;
+		On_WorldGen.KillWall += TrackKilledWall;
 		On_Chest.CreateChest += TrackCreatedChest;
 		On_Chest.DestroyChest += TrackDestroyedChest;
 		On_Chest.DestroyChestDirect += TrackDestroyedChestDirect;
@@ -1059,32 +1372,37 @@ public sealed class VillageOreHistory : ModSystem
 	public override void Unload()
 	{
 		On_WorldGen.PlaceTile -= TrackPlacedOre;
+		On_WorldGen.PlaceObject -= TrackPlacedObject;
+		On_WorldGen.PlacePumpkin -= TrackPlacedPumpkin;
 		On_WorldGen.PlaceAlch -= TrackPlacedAlch;
 		On_WorldGen.ReplaceTile -= TrackReplacedOre;
 		On_WorldGen.KillTile -= TrackKilledOre;
+		On_WorldGen.PlaceWall -= TrackPlacedWall;
+		On_WorldGen.ReplaceWall -= TrackReplacedWall;
+		On_WorldGen.KillWall -= TrackKilledWall;
 		On_Chest.CreateChest -= TrackCreatedChest;
 		On_Chest.DestroyChest -= TrackDestroyedChest;
 		On_Chest.DestroyChestDirect -= TrackDestroyedChestDirect;
-		PlacingVillageCrop = false;
-		PlacingVillageChest = false;
+		ResetAll();
 	}
 
-	public override void OnWorldLoad()
+	public override void OnWorldLoad() => ResetAll();
+
+	public override void OnWorldUnload() => ResetAll();
+
+	private static void ResetAll()
 	{
 		PlayerOre.Clear();
 		PlayerCrops.Clear();
 		PlayerChests.Clear();
+		PlayerTiles.Clear();
+		PlayerWalls.Clear();
+		VillageTiles.Clear();
+		VillageWalls.Clear();
 		PlacingVillageCrop = false;
 		PlacingVillageChest = false;
-	}
-
-	public override void OnWorldUnload()
-	{
-		PlayerOre.Clear();
-		PlayerCrops.Clear();
-		PlayerChests.Clear();
-		PlacingVillageCrop = false;
-		PlacingVillageChest = false;
+		PlacingVillageContent = false;
+		NeedsLegacyOwnershipSeed = false;
 	}
 
 	public override void SaveWorldData(TagCompound tag)
@@ -1092,26 +1410,43 @@ public sealed class VillageOreHistory : ModSystem
 		PlayerOre.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !HasOre(point.X, point.Y));
 		SavePointSet(tag, "PlayerOre", PlayerOre);
 
-		PlayerCrops.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !HasHerb(point.X, point.Y));
+		PlayerCrops.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !HasCrop(point.X, point.Y));
 		SavePointSet(tag, "PlayerCrops", PlayerCrops);
 
 		PlayerChests.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || Chest.FindChest(point.X, point.Y) < 0);
 		SavePointSet(tag, "PlayerChests", PlayerChests);
+
+		PlayerTiles.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !Main.tile[point.X, point.Y].HasTile);
+		SavePointSet(tag, "PlayerTiles", PlayerTiles);
+
+		PlayerWalls.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || Main.tile[point.X, point.Y].WallType == WallID.None);
+		SavePointSet(tag, "PlayerWalls", PlayerWalls);
+
+		VillageTiles.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || !Main.tile[point.X, point.Y].HasTile);
+		SavePointSet(tag, "VillageTiles", VillageTiles);
+
+		VillageWalls.RemoveWhere(static point => !WorldGen.InWorld(point.X, point.Y) || Main.tile[point.X, point.Y].WallType == WallID.None);
+		SavePointSet(tag, "VillageWalls", VillageWalls);
+
+		tag["HasOwnershipV2"] = true;
 	}
 
 	public override void LoadWorldData(TagCompound tag)
 	{
-		PlayerOre.Clear();
-		PlayerCrops.Clear();
-		PlayerChests.Clear();
+		ResetAll();
 		if (Main.maxTilesX <= 0)
 		{
 			return;
 		}
 
 		LoadPointSet(tag, "PlayerOre", PlayerOre, static (x, y) => HasOre(x, y));
-		LoadPointSet(tag, "PlayerCrops", PlayerCrops, static (x, y) => HasHerb(x, y));
+		LoadPointSet(tag, "PlayerCrops", PlayerCrops, static (x, y) => HasCrop(x, y));
 		LoadPointSet(tag, "PlayerChests", PlayerChests, static (x, y) => Chest.FindChest(x, y) >= 0);
+		LoadPointSet(tag, "PlayerTiles", PlayerTiles, static (x, y) => Main.tile[x, y].HasTile);
+		LoadPointSet(tag, "PlayerWalls", PlayerWalls, static (x, y) => Main.tile[x, y].WallType != WallID.None);
+		LoadPointSet(tag, "VillageTiles", VillageTiles, static (x, y) => Main.tile[x, y].HasTile);
+		LoadPointSet(tag, "VillageWalls", VillageWalls, static (x, y) => Main.tile[x, y].WallType != WallID.None);
+		NeedsLegacyOwnershipSeed = !tag.GetBool("HasOwnershipV2");
 	}
 
 	private static void SavePointSet(TagCompound tag, string key, HashSet<Point> points)
@@ -1153,17 +1488,154 @@ public sealed class VillageOreHistory : ModSystem
 		bool placed = original(x, y, style);
 		if (placed && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, y) && HasHerb(x, y))
 		{
-			if (PlacingVillageCrop)
+			Point pt = new(x, y);
+			if (PlacingVillageCrop || PlacingVillageContent)
 			{
-				PlayerCrops.Remove(new Point(x, y));
+				PlayerCrops.Remove(pt);
+				RecordVillageTile(x, y);
 			}
 			else
 			{
-				PlayerCrops.Add(new Point(x, y));
+				PlayerCrops.Add(pt);
+				PlayerTiles.Add(pt);
+				VillageTiles.Remove(pt);
 			}
 		}
 
 		return placed;
+	}
+
+	private static bool TrackPlacedObject(On_WorldGen.orig_PlaceObject original, int x, int y, int type, bool mute,
+		int style, int alternate, int random, int direction)
+	{
+		bool observe = Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, y);
+		const int halfW = 4;
+		const int halfH = 5;
+		const int spanW = halfW * 2 + 1;
+		const int spanH = halfH * 2 + 1;
+		Span<bool> hadBefore = stackalloc bool[spanW * spanH];
+		if (observe)
+		{
+			int idx = 0;
+			for (int dy = -halfH; dy <= halfH; dy++)
+			{
+				for (int dx = -halfW; dx <= halfW; dx++)
+				{
+					int tx = x + dx;
+					int ty = y + dy;
+					hadBefore[idx++] = WorldGen.InWorld(tx, ty) && Main.tile[tx, ty].HasTile;
+				}
+			}
+		}
+
+		bool placed = original(x, y, type, mute, style, alternate, random, direction);
+		if (observe)
+		{
+			bool villageOwned = PlacingVillageContent || PlacingVillageCrop || PlacingVillageChest;
+			int idx = 0;
+			for (int dy = -halfH; dy <= halfH; dy++)
+			{
+				for (int dx = -halfW; dx <= halfW; dx++)
+				{
+					bool wasTile = hadBefore[idx++];
+					int tx = x + dx;
+					int ty = y + dy;
+					if (wasTile || !WorldGen.InWorld(tx, ty))
+					{
+						continue;
+					}
+
+					Tile tile = Main.tile[tx, ty];
+					if (!tile.HasTile)
+					{
+						continue;
+					}
+
+					Point pt = new(tx, ty);
+					if (villageOwned)
+					{
+						VillageTiles.Add(pt);
+						PlayerTiles.Remove(pt);
+						if (IsCropTileType(tile.TileType))
+						{
+							PlayerCrops.Remove(pt);
+						}
+					}
+					else
+					{
+						PlayerTiles.Add(pt);
+						VillageTiles.Remove(pt);
+						if (IsCropTileType(tile.TileType))
+						{
+							PlayerCrops.Add(pt);
+						}
+					}
+				}
+			}
+		}
+
+		return placed;
+	}
+
+	private static void TrackPlacedPumpkin(On_WorldGen.orig_PlacePumpkin original, int x, int superY)
+	{
+		bool observe = Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, superY);
+		Span<bool> hadBefore = stackalloc bool[25];
+		if (observe)
+		{
+			int idx = 0;
+			for (int dy = -2; dy <= 2; dy++)
+			{
+				for (int dx = -2; dx <= 2; dx++)
+				{
+					int tx = x + dx;
+					int ty = superY + dy;
+					hadBefore[idx++] = WorldGen.InWorld(tx, ty) && Main.tile[tx, ty].HasTile;
+				}
+			}
+		}
+
+		original(x, superY);
+		if (!observe)
+		{
+			return;
+		}
+
+		bool villageOwned = PlacingVillageContent || PlacingVillageCrop;
+		int pos = 0;
+		for (int dy = -2; dy <= 2; dy++)
+		{
+			for (int dx = -2; dx <= 2; dx++)
+			{
+				bool wasTile = hadBefore[pos++];
+				int tx = x + dx;
+				int ty = superY + dy;
+				if (wasTile || !WorldGen.InWorld(tx, ty))
+				{
+					continue;
+				}
+
+				Tile tile = Main.tile[tx, ty];
+				if (!tile.HasTile || tile.TileType != TileID.Pumpkins)
+				{
+					continue;
+				}
+
+				Point pt = new(tx, ty);
+				if (villageOwned)
+				{
+					VillageTiles.Add(pt);
+					PlayerTiles.Remove(pt);
+					PlayerCrops.Remove(pt);
+				}
+				else
+				{
+					PlayerTiles.Add(pt);
+					PlayerCrops.Add(pt);
+					VillageTiles.Remove(pt);
+				}
+			}
+		}
 	}
 
 	private static bool TrackPlacedOre(On_WorldGen.orig_PlaceTile original, int x, int y, int type, bool mute, bool forced,
@@ -1171,15 +1643,37 @@ public sealed class VillageOreHistory : ModSystem
 	{
 		bool trackOre = ShouldTrack(x, y, type);
 		bool trackCrop = ShouldTrackCrop(x, y, type);
+		bool observe = Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, y);
+		bool hadBefore = observe && Main.tile[x, y].HasTile;
+		ushort prevType = hadBefore ? Main.tile[x, y].TileType : (ushort)0;
 		bool placed = original(x, y, type, mute, forced, player, style);
 		if (trackOre)
 		{
 			MarkOre(x, y, type);
 		}
 
-		if (trackCrop && HasHerb(x, y))
+		if (trackCrop && HasCrop(x, y))
 		{
 			PlayerCrops.Add(new Point(x, y));
+		}
+
+		if (observe && Main.tile[x, y].HasTile && (!hadBefore || Main.tile[x, y].TileType != prevType))
+		{
+			Point pt = new(x, y);
+			if (PlacingVillageContent || PlacingVillageCrop || PlacingVillageChest)
+			{
+				VillageTiles.Add(pt);
+				PlayerTiles.Remove(pt);
+				if (HasCrop(x, y))
+				{
+					PlayerCrops.Remove(pt);
+				}
+			}
+			else
+			{
+				PlayerTiles.Add(pt);
+				VillageTiles.Remove(pt);
+			}
 		}
 
 		return placed;
@@ -1189,28 +1683,99 @@ public sealed class VillageOreHistory : ModSystem
 	{
 		bool trackOre = ShouldTrack(x, y, type);
 		bool trackCrop = ShouldTrackCrop(x, y, type);
+		bool observe = Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, y);
+		bool hadBefore = observe && Main.tile[x, y].HasTile;
+		ushort prevType = hadBefore ? Main.tile[x, y].TileType : (ushort)0;
 		bool replaced = original(x, y, type, style);
+		bool changedTile = observe && Main.tile[x, y].HasTile && (!hadBefore || Main.tile[x, y].TileType != prevType);
 		if (trackOre)
 		{
 			MarkOre(x, y, type);
 		}
-		else if (replaced && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen
-			&& PlayerOre.Count != 0 && WorldGen.InWorld(x, y) && !HasOre(x, y))
+		else if ((replaced || changedTile) && observe && PlayerOre.Count != 0 && !HasOre(x, y))
 		{
 			PlayerOre.Remove(new Point(x, y));
 		}
 
-		if (trackCrop && HasHerb(x, y))
+		if (trackCrop && HasCrop(x, y))
 		{
 			PlayerCrops.Add(new Point(x, y));
 		}
-		else if (replaced && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen
-			&& PlayerCrops.Count != 0 && WorldGen.InWorld(x, y) && !HasHerb(x, y))
+		else if ((replaced || changedTile) && observe && PlayerCrops.Count != 0 && !HasCrop(x, y))
 		{
 			PlayerCrops.Remove(new Point(x, y));
 		}
 
+		if ((replaced || changedTile) && observe && Main.tile[x, y].HasTile)
+		{
+			Point pt = new(x, y);
+			if (PlacingVillageContent)
+			{
+				VillageTiles.Add(pt);
+				PlayerTiles.Remove(pt);
+			}
+			else
+			{
+				PlayerTiles.Add(pt);
+				VillageTiles.Remove(pt);
+			}
+		}
+
 		return replaced;
+	}
+
+	private static void TrackPlacedWall(On_WorldGen.orig_PlaceWall original, int i, int j, int type, bool mute)
+	{
+		original(i, j, type, mute);
+		if (Main.netMode == NetmodeID.MultiplayerClient || WorldGen.gen || !WorldGen.InWorld(i, j))
+		{
+			return;
+		}
+
+		if (Main.tile[i, j].WallType != WallID.None)
+		{
+			if (PlacingVillageContent)
+			{
+				RecordVillageWall(i, j);
+			}
+			else
+			{
+				RecordPlayerWall(i, j);
+			}
+		}
+	}
+
+	private static bool TrackReplacedWall(On_WorldGen.orig_ReplaceWall original, int x, int y, ushort targetWall)
+	{
+		bool replaced = original(x, y, targetWall);
+		if (replaced && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen && WorldGen.InWorld(x, y)
+			&& Main.tile[x, y].WallType != WallID.None)
+		{
+			if (PlacingVillageContent)
+			{
+				RecordVillageWall(x, y);
+			}
+			else
+			{
+				RecordPlayerWall(x, y);
+			}
+		}
+
+		return replaced;
+	}
+
+	private static void TrackKilledWall(On_WorldGen.orig_KillWall original, int i, int j, bool fail)
+	{
+		original(i, j, fail);
+		if (Main.netMode == NetmodeID.MultiplayerClient || WorldGen.gen || !WorldGen.InWorld(i, j))
+		{
+			return;
+		}
+
+		if (Main.tile[i, j].WallType == WallID.None)
+		{
+			ClearWallRecord(i, j);
+		}
 	}
 
 	private static void TrackKilledOre(On_WorldGen.orig_KillTile original, int i, int j, bool fail, bool effectOnly, bool noItem)
@@ -1221,21 +1786,31 @@ public sealed class VillageOreHistory : ModSystem
 			return;
 		}
 
-		if (PlayerOre.Count != 0 && !HasOre(i, j))
+		for (int cx = i - 3; cx <= i + 3; cx++)
 		{
-			PlayerOre.Remove(new Point(i, j));
-		}
-
-		if (PlayerCrops.Count != 0)
-		{
-			if (!HasHerb(i, j))
+			for (int cy = j - 3; cy <= j + 3; cy++)
 			{
-				PlayerCrops.Remove(new Point(i, j));
-			}
+				if (!WorldGen.InWorld(cx, cy))
+				{
+					continue;
+				}
 
-			if (WorldGen.InWorld(i, j - 1) && !HasHerb(i, j - 1))
-			{
-				PlayerCrops.Remove(new Point(i, j - 1));
+				Point pt = new(cx, cy);
+				if (!Main.tile[cx, cy].HasTile)
+				{
+					PlayerTiles.Remove(pt);
+					VillageTiles.Remove(pt);
+				}
+
+				if (PlayerOre.Count != 0 && !HasOre(cx, cy))
+				{
+					PlayerOre.Remove(pt);
+				}
+
+				if (PlayerCrops.Count != 0 && !HasCrop(cx, cy))
+				{
+					PlayerCrops.Remove(pt);
+				}
 			}
 		}
 
@@ -1303,15 +1878,24 @@ public sealed class VillageOreHistory : ModSystem
 	private static bool IsHerbTileType(int type) =>
 		type is TileID.ImmatureHerbs or TileID.MatureHerbs or TileID.BloomingHerbs;
 
+	private static bool IsCropTileType(int type) =>
+		IsHerbTileType(type) || type == TileID.Pumpkins;
+
 	private static bool HasHerb(int x, int y)
 	{
 		Tile tile = Main.tile[x, y];
 		return tile.HasTile && IsHerbTileType(tile.TileType);
 	}
 
+	private static bool HasCrop(int x, int y)
+	{
+		Tile tile = Main.tile[x, y];
+		return tile.HasTile && IsCropTileType(tile.TileType);
+	}
+
 	private static bool ShouldTrackCrop(int x, int y, int type) =>
-		!PlacingVillageCrop && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen
-		&& IsHerbTileType(type) && WorldGen.InWorld(x, y);
+		!PlacingVillageCrop && !PlacingVillageContent && Main.netMode != NetmodeID.MultiplayerClient && !WorldGen.gen
+		&& IsCropTileType(type) && WorldGen.InWorld(x, y);
 
 	private static bool ShouldTrack(int x, int y, int type)
 	{

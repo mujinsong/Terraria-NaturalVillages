@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Podejdź do mieszkańca wioski, aby zapisać lub dostarczyć Wypowiedzenie wojny.
 	WarDeclarationRecorded: Zapisano Wypowiedzenie wojny dla {0}. Dostarcz je mieszkańcowi innej wioski.
 	WarDeclarationSameVillage: Ten mieszkaniec należy już do zapisanej wioski. Dostarcz zwój innej wiosce.
+	WarDeclarationInvalid: Zapisana wioska nie jest już ważna w tym świecie lub obie wioski są już w stanie wojny.
 }
 
 Projectiles.ResidentArrow.DisplayName: Strzała mieszkańca

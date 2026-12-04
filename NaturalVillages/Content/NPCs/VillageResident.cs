@@ -457,6 +457,7 @@ public sealed class VillageResident : ModNPC
 
 	public override void AI()
 	{
+		NPC.stairFall = false;
 		if (NPC.spriteDirection == 0)
 		{
 			Face(NPC.ai[2] < 0 ? -1 : 1);
@@ -478,7 +479,7 @@ public sealed class VillageResident : ModNPC
 			return;
 		}
 
-		bool revengeDay = VillageSystem.IsRevengeDayActive;
+		bool revengeDay = VillageSystem.IsVillageInRevengeWar(villageId);
 		if (Main.netMode != NetmodeID.MultiplayerClient)
 		{
 			UpdateHunt(revengeDay);
@@ -1124,6 +1125,7 @@ public sealed class VillageResident : ModNPC
 	private void WalkTowards(Vector2 feet, float speed)
 	{
 		Vector2 difference = feet - NPC.Bottom;
+		NPC.stairFall = difference.Y > 6f;
 		bool verticalStep = Math.Abs(difference.Y) > 12f;
 		float stopThreshold = verticalStep ? 1f : 5f;
 		if (Math.Abs(difference.X) > stopThreshold)
@@ -1143,6 +1145,15 @@ public sealed class VillageResident : ModNPC
 			NPC.velocity.X = 0;
 		}
 
+		if (NPC.velocity.X != 0)
+		{
+			Collision.StepUp(ref NPC.position, ref NPC.velocity, NPC.width, NPC.height, ref NPC.stepSpeed, ref NPC.gfxOffY);
+			if (NPC.collideX && marchTarget.HasValue && Main.netMode != NetmodeID.MultiplayerClient)
+			{
+				TryOpenBlockingDoor(Math.Sign(NPC.velocity.X));
+			}
+		}
+
 		bool wantsJump = difference.Y < -12f || (NPC.collideX && NPC.velocity.X != 0);
 		bool wantsSwim = NPC.wet && (difference.Y < -8f || (NPC.collideX && NPC.velocity.X != 0));
 		if (jumpDelay == 0 && (NPC.collideY && wantsJump || wantsSwim)
@@ -1150,6 +1161,33 @@ public sealed class VillageResident : ModNPC
 		{
 			NPC.velocity.Y = JumpSpeed;
 			jumpDelay = wantsSwim ? 16 : 24;
+		}
+	}
+
+	private void TryOpenBlockingDoor(int moveDirection)
+	{
+		int frontX = (int)((NPC.Center.X + moveDirection * (NPC.width / 2f + 4f)) / 16f);
+		int frontY = (int)(NPC.Center.Y / 16f);
+		if (!WorldGen.InWorld(frontX, frontY, 2))
+		{
+			return;
+		}
+
+		Tile tile = Main.tile[frontX, frontY];
+		if (!tile.HasUnactuatedTile)
+		{
+			return;
+		}
+
+		if (tile.TileType == TileID.ClosedDoor && WorldGen.OpenDoor(frontX, frontY, moveDirection)
+			&& Main.netMode == NetmodeID.Server)
+		{
+			NetMessage.SendTileSquare(-1, frontX - 1, frontY - 2, 3, 5);
+		}
+		else if (tile.TileType == TileID.TallGateClosed && WorldGen.ShiftTallGate(frontX, frontY, closing: false)
+			&& Main.netMode == NetmodeID.Server)
+		{
+			NetMessage.SendTileSquare(-1, frontX, frontY - 3, 1, 6);
 		}
 	}
 

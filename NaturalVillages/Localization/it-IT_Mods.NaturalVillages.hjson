@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Avvicinati a un abitante del villaggio per registrare o consegnare la Dichiarazione di guerra.
 	WarDeclarationRecorded: Dichiarazione di guerra registrata per {0}. Consegnala a un altro villaggio.
 	WarDeclarationSameVillage: Questo abitante appartiene già al villaggio registrato. Consegnala a un altro villaggio.
+	WarDeclarationInvalid: Il villaggio registrato non è più valido in questo mondo o entrambi i villaggi sono già in guerra.
 }
 
 Projectiles.ResidentArrow.DisplayName: Freccia dell'abitante

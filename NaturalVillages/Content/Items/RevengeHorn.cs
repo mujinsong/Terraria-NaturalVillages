@@ -21,21 +21,35 @@ public sealed class RevengeHorn : ModItem
 		Item.value = Item.sellPrice(silver: 25);
 	}
 
-	public override bool CanUseItem(Player player) => !VillageSystem.IsNextDawnRevengeDayScheduled();
+	public override bool CanUseItem(Player player) =>
+		!VillageSystem.IsNextDawnRevengeDayScheduled() && !VillageSystem.HasPendingClientHornRequest();
+
+	public override bool ConsumeItem(Player player) => false;
 
 	public override bool? UseItem(Player player)
 	{
 		if (Main.netMode == NetmodeID.MultiplayerClient)
 		{
+			if (VillageSystem.IsNextDawnRevengeDayScheduled())
+			{
+				return false;
+			}
+
 			if (player.whoAmI == Main.myPlayer)
 			{
-				VillageSystem.RequestScheduleRevengeDay();
+				VillageSystem.RequestScheduleRevengeDay(player.selectedItem);
 			}
 
 			return true;
 		}
 
-		return VillageSystem.ScheduleRevengeDay(player);
+		if (!VillageSystem.ScheduleRevengeDay(player))
+		{
+			return false;
+		}
+
+		VillageSystem.ConsumeOneItem(Item);
+		return true;
 	}
 
 	public override void AddRecipes()

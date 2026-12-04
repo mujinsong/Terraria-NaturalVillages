@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Подойдите ближе к жителю деревни, чтобы записать или вручить Объявление войны.
 	WarDeclarationRecorded: Объявление войны записано для {0}. Вручите его жителю другой деревни.
 	WarDeclarationSameVillage: Этот житель уже из записанной деревни. Вручите свиток другой деревне.
+	WarDeclarationInvalid: Записанная деревня больше недействительна в этом мире, либо обе деревни уже воюют.
 }
 
 Projectiles.ResidentArrow.DisplayName: Стрела жителя

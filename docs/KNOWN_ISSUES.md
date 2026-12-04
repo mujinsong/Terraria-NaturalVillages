@@ -1,51 +1,41 @@
 # 自然村落待修复问题
 
-> **修复状态总览**：本文档全部 **10** 项问题（核对基线 v0.3.0 `66be8da`）均已在 **v0.3.1** 完成修复，并通过无头服务端双阶段回归测试（`build` + `reload`）。
+复查基线为 v0.3.1（`a5784c9`），以下 10 项问题已于 **v0.3.2** 全部修复，并通过 Release 零警告打包与隔离世界 tModLoader 无头服务端双阶段（`build` + `reload`）回归验收。玩法预期见[村落设计稿](VILLAGE_DESIGN.md)和[开发文档](DEVELOPMENT.md)。
 
-核对版本为 v0.3.0（`66be8da`）。以下三个建造问题曾在该版本的 tModLoader 服务端测试世界中复现。遗迹拆除优先级最高，因为它会直接改动玩家的建筑。功能预期见[村落设计稿](VILLAGE_DESIGN.md)和[开发文档](DEVELOPMENT.md)。
+## 服务端已复现
 
-## 在 v0.3.0 已复现
+### ✅ [已修复] 高优先级 · 遗迹重建仍会误拆同材质的玩家墙
 
-### 1. ✅ [已修复] 遗迹重建会拆掉玩家方块和新屋地基
+旧测试中的玻璃和泥土地基已能保住。玩家若用相同木墙补回遗迹原墙的位置，重建仍会拆掉这段新墙。服务端测试确认，手动放置的木墙在搭框架后消失。当前判断依据是旧蓝图的坐标和材质，相同材料的玩家补建会命中同一条件。[旧墙识别](../NaturalVillages/Common/Systems/ForestHouse.cs#L1438) · [拆除流程](../NaturalVillages/Common/Systems/ForestHouse.cs#L865)
 
-- **触发与结果**　在旧地块与新屋占地重叠处放置玻璃。新屋搭框架时会将玻璃和支撑柱下的泥土一并清除。测试中框架阶段返回成功，紧接着的铺墙阶段因缺少地基被拒绝。
-- **修复验收**　在同一地块放置旧村屋构件、玩家玻璃和箱子。只有可确认归属的旧构件可以拆除。遇到阻挡时应暂停或另选址。腾出施工空间后，原有地基能支撑新屋完成铺墙、挂旗和入住。[遗迹拆除与范围判断](../NaturalVillages/Common/Systems/ForestHouse.cs#L854)
-- **修复说明**　将遗迹传入改为结构化 `RuinedHouse(Origin, Blueprint)`，新增 `IsRemovableRuinTile` / `IsRemovableRuinWall` 严格核对旧村屋框架、木桩、门、家具、旗帜、黏土盆、非玩家草药与规划墙体；玩家玻璃、箱子与天然地基一律禁止拆除并在遇阻时暂停施工或另选址，`DemolishRuinsInFootprint` 仅清理新屋地基以上的已确认旧构件。
+**验收**　在遗迹中保留一段原墙，再由玩家用同种木墙补另一段。重建只可清理可证实属于旧村屋的构件。遇到玩家墙时暂停或另选址，并再次验证玻璃、箱子和地基的保护。
 
-### 2. ✅ [已修复] 腐化深处的村屋完工后可能无人入住
+**修复说明**　在 `VillageOreHistory` 扩展持久化图块/墙体归属集合（`PlayerTiles`/`PlayerWalls`/`VillageTiles`/`VillageWalls` 与 `HasOwnershipV2` 向下兼容迁移），通过 `On_WorldGen` 钩子与 `ForestHouse` 建造确定性记录区分村屋原构件与玩家补建；`IsRemovableRuinWall`、`IsRemovableRuinAttachment` 与 `IsRemovableRuinStructure` 仅允许拆除已确认归属村落的构件，遇玩家同材质墙、玻璃或箱子时立即暂停或避让另选址。已在无头服务端验证通过。
 
-- **触发与结果**　同一间门、家具和部落旗齐全的房屋，在普通地面通过入住检查。把周围地层换成大片黑檀石后，原版向导住房评分拒绝该房屋。首户未入住还会卡住村落的常规扩建。
-- **修复验收**　在腐化和猩红环境分别建成一间完整村屋，确认首户能入住并继续扩建。拆掉必需家具后仍应判为不宜居。现有测试实际覆盖了腐化环境，猩红是回归时要补测的场景。[村屋评分](../NaturalVillages/Common/Systems/ForestHouse.cs#L1170) · [邪恶评分钩子](../NaturalVillages/Common/Systems/VillageSystem.cs#L2762)
-- **修复说明**　在 `VillageSystem` 挂钩 `On_WorldGen.GetTileTypeCountByCategory`，仅在 `CheckingVillageHouse == true` 且查询 `TileScanGroup.TotalGoodEvil` 时返回 `0`，使腐化/猩红村屋可正常通过 `ScoreRoom` 入住并继续扩建，同时完整保留家具、门、墙体与旗帜校验，且不影响原版城镇 NPC。
+### ✅ [已修复] 高优先级 · 地下通道仍会挖掉玩家铺过的石块
 
-### 3. ✅ [已修复] 混合风格村屋选中了猩红沙地，却无法开工
+在两处地下村屋的通道位置放一块染红的石块，触发连接后，测试中的石块被清除。开凿主要按图块类型判断是否可挖。房屋选址已有持久化保护区检查，通道和城防施工仍有各自的检查，其中未使用这份记录。[通道检查与开凿](../NaturalVillages/Common/Systems/VillageFortification.cs#L130) · [城防用地检查](../NaturalVillages/Common/Systems/VillageFortification.cs#L566) · [已登记的保护区](../NaturalVillages/Common/Systems/VillageSystem.cs#L2200)
 
-- **触发与结果**　让沙漠村向一片足够深的猩红沙扩建。选址接受当地地形，但施工只用原村的沙漠类型检查地基。测试中，同一地块的纯猩红蓝图通过，沙漠与猩红混合蓝图卡在框架阶段。
-- **修复验收**　在同一片猩红沙上走完选址、搭框架、铺墙和入住流程。新屋保留沙漠主材与猩红装饰，仍归原村。另测森林村预定地块的支撑草地在施工前变成神圣草的情况。[混合地块选址](../NaturalVillages/Common/Systems/ForestHouse.cs#L199) · [施工地基检查](../NaturalVillages/Common/Systems/ForestHouse.cs#L727)
-- **修复说明**　在 `VillageBiomeCatalog` 新增 `IsConstructionGroundForBlueprint`、`IsConstructionBackgroundForBlueprint` 与 `DetectPlotAccentBiome`，施工阶段同时接纳主风格、辅风格及对应蔓延变体地层/墙体（含猩红沙与施工前转为神圣草的草地）。
+**验收**　在通道候选线上分别放入玩家石块和只有地图登记的保护区，确认施工绕行或放弃，且原地形保留。用纯天然的短隔墙做对照，确认安全通道仍能建成。对城防占地重复保护区测试。
 
-## 从源码定位，待游戏内复测
+**修复说明**　`TryBuildUndergroundConnector` 改为先整体校验多条绕行候选轮廓（含玩家放置图块/墙体、油漆/隐形/全亮标记与 `VillageSystem.CanPlaceInStructures` 持久化保护区检查），通过后再施工，遇阻安全绕行或零改动放弃；海洋栈桥与十户城防（`CanPlaceFortificationArea`）同样接入持久化保护区与玩家修改检测。已在无头服务端 `build` 与 `reload` 阶段验证通过。
 
-### 4. ✅ [已修复] 猎户按住所生态发放战利品
+### ✅ [已修复] 中优先级 · 复仇日离线行军走不了上下通道
 
-- **触发与结果**　猎户住在森林、实际到邻近雪原巡猎时，系统仍取房屋坐标判定生态，白天直接从该生态的掉落池抽物品入箱。发放流程没有读取本次巡猎的位置或结果。
-- **修复验收**　让同一名猎户完成一次跨群系巡猎，确认回家后按实际狩猎地点结算一次。再让猎户全天无法出村，确认当天没有凭空增加巡猎收益。[跨群系巡猎记录](../NaturalVillages/Common/Systems/VillageSystem.cs#L2147) · [回家结算入箱](../NaturalVillages/Common/Systems/VillageSystem.cs#L2225)
-- **修复说明**　移除白天直接按房屋坐标结算猎户战利品的逻辑；改为在猎户实际离开村落警戒范围时（或离线寻路验证真实可出村时）于 `WorkData` 记录 `PendingHuntDay` 与实际外部生态 `PendingHuntBiome`，待猎户回到屋内后按实际巡猎生态一次性结算；全天受阻无法出村时不产生收益。
+v0.3.1 已保存远征位置，并能在玩家离开后继续尝试沿水平方向推进。服务端复测中，目标与士兵横坐标相同、垂直坐标不同时，离线步进直接返回原位。地下两村上下相邻时，即使有楼梯或平台通道，士兵也可能一直到不了对方村。[离线行军步进](../NaturalVillages/Common/Systems/VillageSystem.cs#L2895) · [二维可通行寻路](../NaturalVillages/Common/Systems/VillageSystem.cs#L3038)
 
-### 5. ✅ [已修复] 玩家远离会中断复仇日远征
+**验收**　让两座上下相邻的地下村通过可走的台阶相连。防守村附近只有一名玩家时，远征队应能经过台阶抵达。另测需绕开障碍的路线，以及存档重载后的进度和士兵数量。
 
-- **触发与结果**　让两个相距较远的村落宣战，在次日黎明前离开出发村，只在防守村等待。士兵生成需要玩家靠近，已生成的士兵在玩家远离后也会被移除。此检查发生在分配行军目标之前。
-- **修复验收**　在道路可通行的测试世界里，只在防守村等待也能遇到来袭士兵。再让两名联机玩家中途离开行军路线，存档重进后检查部队能继续推进，同一户士兵只出现一次。[离线推进与远征生成](../NaturalVillages/Common/Systems/VillageSystem.cs#L2268)
-- **修复说明**　为每户新增持久化 `MarchPosition`（`MarchX`/`MarchY`），在 `UpdateResident` 范围判定前识别复仇日出征士兵；无玩家靠近当前行军坐标时保存坐标并沿可通行地形离线推进，进入防守村或沿途玩家视野后在当前行军坐标刷出唯一实例并查重防复制。
+**修复说明**　新增二维 A* 可通行寻路 `PlanWalkableRoute`，支持水平/台阶/斜坡、同列上下平台梯井及绕障回路，并统一供给离线 `AdvanceOfflineMarch` 与在线行军路径点；`VillageResident.WalkTowards` 同步支持平台下行（`stairFall`）、台阶踏上与开门通行。已在无头服务端验证同 X 垂直平台阶梯、反向绕障路径及重载后 `MarchY` 进度续行与单实例不重复生成。
 
-## 早期版本发现、在 v0.3.0 源码中仍可见的问题
+## 源码已定位，待游戏内验证
 
-下列条目均已完成修复，并在 v0.3.1 逐项通过服务端与重载回归验证。
-
-| 状态 | 问题 | 修复验收 | 修复说明 |
+| 状态 | 问题 | 触发条件与验收 | 修复说明 |
 | --- | --- | --- | --- |
-| ✅ 已修复 | 扩建时没有传入世界生成的保护区记录。仅通过地形方块识别特殊建筑时，其他模组预留的空地可能被选中。 | 在有效空地登记保护区并触发扩建，确认村落选择另一块地。重进世界后再测一次。[保护区校验](../NaturalVillages/Common/Systems/VillageSystem.cs#L1641) | 挂钩 `On_StructureMap.AddProtectedStructure` / `Reset` 并同步外部 `_protectedStructures`，持久化至 `ProtectedStructures`，全部选址与扩建路径均纳入校验。 |
-| ✅ 已修复 | 默认位置的产出箱改名后，居民无法认回箱子，旧箱还会挡住备用位置。 | 给原箱改名并重进世界，农夫仍能往同一箱子存放收成，原有物品完好。拆除后换上的玩家箱子应单独验证归属。[产出箱识别](../NaturalVillages/Common/Systems/VillageLivelihood.cs#L784) | 通过 `VillageOreHistory.PlayerChests`（挂钩 `On_Chest.CreateChest`/`DestroyChest` 并存档）区分玩家箱与村民箱，改名仍可认回；若被替换为玩家箱则不占用并自动启用 `house.X + 9` 无重叠备用箱位（必要时上移屋内火把）。 |
-| ✅ 已修复 | 农夫可能接管玩家补种的同种草药。作物归属只核对原先记录的品种和当前图块。 | 收掉农夫的草药并立刻补种同品种。等作物成熟后，农夫应留给玩家自行采收。[作物识别](../NaturalVillages/Common/Systems/VillageLivelihood.cs#L323) | 通过 `VillageOreHistory.PlayerCrops`（挂钩 `PlaceAlch`/`PlaceTile`/`ReplaceTile`/`KillTile` 并存档）追踪玩家种植草药，`IsOwnCrop` 严格排除玩家补种作物。 |
-| ✅ 已修复 | 矿工忽略与平坦洞穴地板齐平、顶部裸露的矿石。搜索范围仅覆盖落脚点上方两行。 | 在矿工旁边的地板嵌入天然铜矿，确认能从邻格安全开采并入箱，矿工脚下的支撑保持完整。[采矿搜索](../NaturalVillages/Common/Systems/VillageLivelihood.cs#L367) | `Mine` 搜索范围扩展至邻格 `y == stand.Y` 且正上方无图块/液体的裸露矿石，不挖矿工脚下支撑块 `(stand.X, stand.Y)`。 |
-| ✅ 已修复 | 客户端可以自行把工作目标标记为受阻，再次收到相同服务端目标时不会恢复。 | 在联机客户端制造短暂阻挡，清除后由服务端继续指向原工作地点，确认两端居民恢复前往同一目标。[目标同步](../NaturalVillages/Content/NPCs/VillageResident.cs#L342) · [停滞判定](../NaturalVillages/Content/NPCs/VillageResident.cs#L772) | `UpdateWorkProgress` 仅由服务端/单机权威判定 `workBlocked`（含定期重试恢复），`ReceiveExtraAI` 收到服务端非空目标时即使坐标相同亦清除 `workBlocked` 恢复移动。 |
+| ✅ 已修复 | 猎户战死后仍可能结算战利品 | 猎户离村后阵亡，死亡流程清除 NPC 但保留待结算记录。结算把夜间缺少 NPC 视为已归家，有可能在重生冷却期间把战利品放进箱子。用傍晚出村后阵亡的猎户做回归，确认未返回的这次巡猎不会结算。[死亡处理](../NaturalVillages/Common/Systems/VillageSystem.cs#L1188) · [回家判定](../NaturalVillages/Common/Systems/VillageSystem.cs#L2795) | `OnResidentKilled` 与 `RevokeHousehold` 立即清除 `PendingHuntDay`/`PendingHuntBiome`；持久化保存 `RespawnTicks` 且 `TrySettleHunterAtHome` 在重生冷却期间直接跳过结算。已在无头服务端验证通过。 |
+| ✅ 已修复 | 观战会改变中立村猎户的工作 | A 村和 B 村过复仇日时，已有 NPC 的中立 C 村猎户会按全局状态停止巡猎。后台游猎按本村是否参战判断，玩家离开后，同一猎户可能恢复产出。验收时比较有玩家旁观与离开两种情况，中立村都应继续日常巡猎。[按村复仇战判定](../NaturalVillages/Content/NPCs/VillageResident.cs#L482) · [村落参战状态](../NaturalVillages/Common/Systems/VillageSystem.cs#L85) · [后台巡猎](../NaturalVillages/Common/Systems/VillageSystem.cs#L2749) | 新增按村落判定的 `VillageSystem.IsVillageInRevengeWar(villageId)` 替换 `VillageResident.AI` 中的全局复仇日判断，确保中立村无论有玩家观战还是离线均照常巡猎结算。已在无头服务端验证通过。 |
+| ✅ 已修复 | 战书交付失败仍被消耗，跨世界可能认错村 | 记录 A 村后，等它成为废墟再交给 B 村，宣战被拒绝后仍会清空物品。战书也只记村落 ID 和生态，带到另一个世界遇到相同 ID 时可能认错村。验收应覆盖失效来源与跨世界交付，并确认只有有效宣战才消耗战书。[战书保存](../NaturalVillages/Content/Items/WarDeclaration.cs#L37) · [交付与消耗](../NaturalVillages/Content/Items/WarDeclaration.cs#L90) · [服务端校验](../NaturalVillages/Common/Systems/VillageSystem.cs#L1137) | 世界存档新增唯一 `WorldUid` 并同步至客户端；战书记录 `RecordedWorldId` 与 `RecordedWorldUid`，仅在同世界、双方存活且尚未敌对时宣战并由服务端确认消耗（联机经 `ConsumeDiplomacyItem` 回执扣减），无效交付提示且保留战书。已在无头服务端验证通过。 |
+| ✅ 已修复 | 同时使用号角可能重复扣除 | 两名联机玩家在同一次状态同步前使用号角，各自客户端都可能扣除一只号角，服务端只接受一次预约。用两个客户端同时使用，确认成功预约的一方才消耗一只号角。[号角使用](../NaturalVillages/Content/Items/RevengeHorn.cs#L29) · [预约去重](../NaturalVillages/Common/Systems/VillageSystem.cs#L1167) · [回执扣减](../NaturalVillages/Common/Systems/VillageSystem.cs#L1404) | `RevengeHorn.ConsumeItem` 改为 `false`，避免客户端本地预扣；联机模式下由服务端 `HandlePacket` 原子判定 `ScheduleRevengeDay` 后仅向预约成功的客户端发送 `ConsumeDiplomacyItem` 扣减一只号角，并补充 `SendHostilitySync` 活跃客户端防护。已在无头服务端双客户端包模拟验证通过。 |
+| ✅ 已修复 | 南瓜收获仍可能把玩家补种的作物当成村民的 | 农夫登记南瓜位置后，玩家在同处补种，收获只比对南瓜图块和内部阶段。代码还会先入箱再尝试拆除南瓜。用同位置补种、未成熟以及图块受保护三种场景验证，只有村民拥有且实际成功采收的成熟南瓜才能入箱。[南瓜管理](../NaturalVillages/Common/Systems/VillageLivelihood.cs#L189) · [安全采收](../NaturalVillages/Common/Systems/VillageLivelihood.cs#L360) | 挂钩 `On_WorldGen.PlacePumpkin`/`PlaceObject` 记录玩家补种与村民南瓜归属；`IsOwnPumpkin` 校验 2×2 连贯归属且未标记，`IsMaturePumpkin` 检查成熟帧（`TileFrameX >= 144`，未成熟仅催熟不入箱），`TryHarvestPumpkin` 先校验箱位与保护区、实测 `KillTile` 清除后再入箱。已在无头服务端验证三种场景通过。 |
+| ✅ 已修复 | 野生居民在平地可能一直无法显示 | 野生居民按尚未建成的房屋地板高度生成记录，该格在平地上通常是空气。附近有玩家时，生成 NPC 却要求该坐标有可站立方块。后台游荡也只更新横坐标。验收时在安全平地生成一名野生居民，确认玩家能看到它沿地面移动，并验证有隔墙时要走通道才能入籍。[落地解析](../NaturalVillages/Common/Systems/VillageSystem.cs#L1725) · [后台移动](../NaturalVillages/Common/Systems/VillageSystem.cs#L1850) · [实体同步](../NaturalVillages/Common/Systems/VillageSystem.cs#L1998) | 新增 `TryResolveWildStandTile` 在生成与实体化时自动贴合真实可站立地面；离线/在线游荡均沿真实地形步进并按最近村屋寻路，仅当经无阻挡可通行通道抵达村门附近才允许入籍。已在无头服务端验证平地可见移动、封墙阻断与开通道后顺利入籍。 |
+| ✅ 已修复 | 栈桥和通道施工临时受阻后缺少重试 | 新屋完工时只尝试连接最近的一间。玩家正站在路线上会阻止当次施工，离开后连接不会自动补建。验收时在新屋完工时挡住连接线，离开后应能继续施工，或能选另一间可达的房屋。[连接触发与重试](../NaturalVillages/Common/Systems/VillageSystem.cs#L2454) · [通道阻挡检查](../NaturalVillages/Common/Systems/VillageFortification.cs#L130) | `Household` 持久化新增 `ConnectorBuilt` 与冷却 `ConnectorRetryTicks`；`TryConnectHousehold` 按距离依次尝试所有已完工邻屋，若全部临时受阻（如玩家挡路）则在 `PostUpdateWorld` 自动冷却重试并在路通后补建。已在无头服务端验证玩家离场后自动补建与跳过受阻最近邻屋改连次近可达房屋。 |

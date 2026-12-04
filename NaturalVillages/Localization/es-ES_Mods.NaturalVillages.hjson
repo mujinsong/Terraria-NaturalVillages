@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Acércate a un aldeano para inscribir o entregar la Declaración de guerra.
 	WarDeclarationRecorded: Declaración de guerra inscrita para {0}. Entrégala a un aldeano de otra aldea.
 	WarDeclarationSameVillage: Este aldeano pertenece a la misma aldea inscrita. Entrégala a otra aldea.
+	WarDeclarationInvalid: La aldea inscrita ya no es válida en este mundo o ambas aldeas ya están en guerra.
 }
 
 Projectiles.ResidentArrow.DisplayName: Flecha de aldeano

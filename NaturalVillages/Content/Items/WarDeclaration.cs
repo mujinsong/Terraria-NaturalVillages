@@ -17,6 +17,8 @@ public sealed class WarDeclaration : ModItem
 
 	public int RecordedVillageId;
 	public VillageBiome RecordedVillageBiome;
+	public int RecordedWorldId;
+	public string RecordedWorldUid = string.Empty;
 
 	public override void SetDefaults()
 	{
@@ -38,6 +40,11 @@ public sealed class WarDeclaration : ModItem
 		{
 			tag["RecordedVillageId"] = RecordedVillageId;
 			tag["RecordedVillageBiome"] = (int)RecordedVillageBiome;
+			tag["RecordedWorldId"] = RecordedWorldId;
+			if (!string.IsNullOrEmpty(RecordedWorldUid))
+			{
+				tag["RecordedWorldUid"] = RecordedWorldUid;
+			}
 		}
 	}
 
@@ -46,12 +53,16 @@ public sealed class WarDeclaration : ModItem
 		RecordedVillageId = tag.ContainsKey("RecordedVillageId") ? tag.GetInt("RecordedVillageId") : 0;
 		int biomeValue = tag.ContainsKey("RecordedVillageBiome") ? tag.GetInt("RecordedVillageBiome") : 0;
 		RecordedVillageBiome = System.Enum.IsDefined((VillageBiome)biomeValue) ? (VillageBiome)biomeValue : VillageBiome.Forest;
+		RecordedWorldId = tag.ContainsKey("RecordedWorldId") ? tag.GetInt("RecordedWorldId") : 0;
+		RecordedWorldUid = tag.ContainsKey("RecordedWorldUid") ? tag.GetString("RecordedWorldUid") : string.Empty;
 	}
 
 	public override void NetSend(BinaryWriter writer)
 	{
 		writer.Write(RecordedVillageId);
 		writer.Write((byte)RecordedVillageBiome);
+		writer.Write(RecordedWorldId);
+		writer.Write(RecordedWorldUid ?? string.Empty);
 	}
 
 	public override void NetReceive(BinaryReader reader)
@@ -59,6 +70,8 @@ public sealed class WarDeclaration : ModItem
 		RecordedVillageId = reader.ReadInt32();
 		int biomeValue = reader.ReadByte();
 		RecordedVillageBiome = System.Enum.IsDefined((VillageBiome)biomeValue) ? (VillageBiome)biomeValue : VillageBiome.Forest;
+		RecordedWorldId = reader.ReadInt32();
+		RecordedWorldUid = reader.ReadString();
 	}
 
 	public override void ModifyTooltips(List<TooltipLine> tooltips)
@@ -89,14 +102,34 @@ public sealed class WarDeclaration : ModItem
 
 		if (RecordedVillageId <= 0)
 		{
+			if (!VillageSystem.IsVillageActiveForDiplomacy(resident.VillageId, out VillageBiome primaryBiome))
+			{
+				NotifyInvalid(player);
+				return true;
+			}
+
 			RecordedVillageId = resident.VillageId;
-			RecordedVillageBiome = resident.ResidentStyle;
+			RecordedVillageBiome = primaryBiome;
+			RecordedWorldId = Main.worldID;
+			RecordedWorldUid = VillageSystem.GetCurrentWorldUid();
+			if (Main.netMode == NetmodeID.MultiplayerClient && player.whoAmI == Main.myPlayer)
+			{
+				NetMessage.SendData(MessageID.SyncEquipment, -1, -1, null, player.whoAmI, player.selectedItem);
+			}
+
 			if (Main.netMode != NetmodeID.Server && player.whoAmI == Main.myPlayer)
 			{
 				string villageName = VillageSystem.GetVillageDisplayName(RecordedVillageId, RecordedVillageBiome);
 				Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.WarDeclarationRecorded", villageName), 255, 220, 110);
 			}
 
+			return true;
+		}
+
+		if (RecordedWorldId <= 0 || RecordedWorldId != Main.worldID
+			|| string.IsNullOrWhiteSpace(RecordedWorldUid) || RecordedWorldUid != VillageSystem.GetCurrentWorldUid())
+		{
+			NotifyInvalid(player);
 			return true;
 		}
 
@@ -113,18 +146,39 @@ public sealed class WarDeclaration : ModItem
 		int targetVillageId = resident.VillageId;
 		if (Main.netMode == NetmodeID.MultiplayerClient)
 		{
+			if (!VillageSystem.IsVillageActiveForDiplomacy(RecordedVillageId, out _)
+				|| !VillageSystem.IsVillageActiveForDiplomacy(targetVillageId, out _)
+				|| VillageSystem.AreVillagesHostile(RecordedVillageId, targetVillageId))
+			{
+				NotifyInvalid(player);
+				return true;
+			}
+
 			if (player.whoAmI == Main.myPlayer)
 			{
-				VillageSystem.RequestDeclareVillageWar(RecordedVillageId, targetVillageId);
+				VillageSystem.RequestDeclareVillageWar(player.selectedItem, RecordedVillageId, targetVillageId,
+					RecordedWorldId, RecordedWorldUid);
 			}
+
+			return true;
 		}
-		else
+
+		if (!VillageSystem.DeclareVillageWar(RecordedVillageId, targetVillageId, RecordedWorldId, RecordedWorldUid, player))
 		{
-			VillageSystem.DeclareVillageWar(RecordedVillageId, targetVillageId, player);
+			NotifyInvalid(player);
+			return true;
 		}
 
 		Item.TurnToAir();
 		return true;
+	}
+
+	private static void NotifyInvalid(Player player)
+	{
+		if (Main.netMode != NetmodeID.Server && player.whoAmI == Main.myPlayer)
+		{
+			Main.NewText(Language.GetTextValue("Mods.NaturalVillages.Messages.WarDeclarationInvalid"), 255, 220, 110);
+		}
 	}
 
 	private static VillageResident? FindNearbyResident(Player player)

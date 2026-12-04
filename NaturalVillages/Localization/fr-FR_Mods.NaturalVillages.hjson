@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Approchez-vous d'un villageois pour inscrire ou livrer la Déclaration de guerre.
 	WarDeclarationRecorded: Déclaration de guerre inscrite pour {0}. Livrez-la à un habitant d'un autre village.
 	WarDeclarationSameVillage: Ce villageois appartient déjà au village inscrit. Livrez le parchemin à un autre village.
+	WarDeclarationInvalid: Le village inscrit n'est plus valide dans ce monde, ou les deux villages sont déjà en guerre.
 }
 
 Projectiles.ResidentArrow.DisplayName: Flèche de villageois

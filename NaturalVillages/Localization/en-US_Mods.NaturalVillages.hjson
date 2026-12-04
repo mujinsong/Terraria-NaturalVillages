@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Stand close to a village resident to inscribe or deliver the War Declaration.
 	WarDeclarationRecorded: War Declaration inscribed for {0}. Deliver it to a resident of another village.
 	WarDeclarationSameVillage: This resident already belongs to the inscribed village. Deliver the scroll to another village.
+	WarDeclarationInvalid: The inscribed village is no longer valid in this world, or both villages are already at war.
 }
 
 Projectiles.ResidentArrow.DisplayName: Resident Arrow

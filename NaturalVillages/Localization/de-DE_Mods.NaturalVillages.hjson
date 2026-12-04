@@ -84,6 +84,7 @@ Messages: {
 	WarDeclarationNoResident: Stehe nahe bei einem Dorfbewohner, um die Kriegserklärung einzutragen oder zu übergeben.
 	WarDeclarationRecorded: Kriegserklärung für {0} eingetragen. Überbringe sie einem anderen Dorf.
 	WarDeclarationSameVillage: Dieser Bewohner gehört bereits zum eingetragenen Dorf. Überbringe sie einem anderen Dorf.
+	WarDeclarationInvalid: Das eingetragene Dorf ist in dieser Welt nicht mehr gültig oder beide Dörfer befinden sich bereits im Krieg.
 }
 
 Projectiles.ResidentArrow.DisplayName: Dorfbewohnerpfeil

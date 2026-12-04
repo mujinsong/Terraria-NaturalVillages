@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.WorldBuilding;
 
 namespace NaturalVillages.Common.Systems;
 
@@ -46,46 +47,74 @@ internal static class VillageFortification
 		Rectangle deckArea = new(startX, deckY - 3, span, 5);
 		if (!WorldGen.InWorld(deckArea.Left, deckArea.Top, 8) || !WorldGen.InWorld(deckArea.Right, deckArea.Bottom, 8)
 			|| VillageBiomeCatalog.IsProtectedStructureNear(deckArea)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, deckArea, padding: 2)
 			|| HasPlayerIn(deckArea))
 		{
 			return false;
 		}
 
-		bool changed = false;
 		for (int x = startX; x <= endX; x++)
 		{
 			Tile deck = Main.tile[x, deckY];
-			if (!deck.HasTile && IsSafeAir(deck))
+			if (!IsSafeAir(deck) || !IsUnmarked(deck) || VillageOreHistory.IsPlayerModifiedTileOrWall(x, deckY))
 			{
-				WorldGen.PlaceTile(x, deckY, TileID.PalmWood, mute: true);
-				changed = true;
+				return false;
 			}
 
-			Tile rail = Main.tile[x, deckY - 1];
-			if (!rail.HasTile && rail.WallType == WallID.None && IsSafeAir(rail))
+			if (deck.HasTile && !WorldGen.SolidOrSlopedTile(deck) && !TileID.Sets.Platforms[deck.TileType])
 			{
-				WorldGen.PlaceWall(x, deckY - 1, WallID.WoodenFence, mute: true);
-				changed = true;
+				return false;
 			}
 
-			// Drop pilings every 4 tiles down to the seabed (passing safely through water).
-			if ((x - startX) % 4 == 0)
+			for (int dy = 1; dy <= 3; dy++)
 			{
-				for (int y = deckY + 1; y < Math.Min(Main.maxTilesY - 10, deckY + ForestHouse.OceanStiltDepth); y++)
+				int wy = deckY - dy;
+				Tile air = Main.tile[x, wy];
+				if (!IsSafeAir(air) || !IsUnmarked(air) || VillageOreHistory.IsPlayerModifiedTileOrWall(x, wy)
+					|| (air.HasTile && WorldGen.SolidOrSlopedTile(air)))
 				{
-					Tile post = Main.tile[x, y];
-					if (post.HasTile)
-					{
-						break;
-					}
+					return false;
+				}
+			}
+		}
 
-					if (post.LiquidAmount > 0 && post.LiquidType != LiquidID.Water)
-					{
-						break;
-					}
-
-					WorldGen.PlaceTile(x, y, TileID.PalmWood, mute: true);
+		bool changed = false;
+		using (VillageOreHistory.BeginVillagePlacement())
+		{
+			for (int x = startX; x <= endX; x++)
+			{
+				Tile deck = Main.tile[x, deckY];
+				if (!deck.HasTile)
+				{
+					WorldGen.PlaceTile(x, deckY, TileID.PalmWood, mute: true);
 					changed = true;
+				}
+
+				Tile rail = Main.tile[x, deckY - 1];
+				if (!rail.HasTile && rail.WallType == WallID.None && IsSafeAir(rail) && IsUnmarked(rail))
+				{
+					WorldGen.PlaceWall(x, deckY - 1, WallID.WoodenFence, mute: true);
+					changed = true;
+				}
+
+				// Drop pilings every 4 tiles down to the seabed (passing safely through water).
+				if ((x - startX) % 4 == 0)
+				{
+					for (int y = deckY + 1; y < Math.Min(Main.maxTilesY - 10, deckY + ForestHouse.OceanStiltDepth); y++)
+					{
+						Tile post = Main.tile[x, y];
+						if (post.HasTile
+							|| (post.LiquidAmount > 0 && post.LiquidType != LiquidID.Water)
+							|| !IsUnmarked(post)
+							|| VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
+							|| !VillageSystem.CanPlaceInStructures(GenVars.structures, new Rectangle(x, y, 1, 1), padding: 0))
+						{
+							break;
+						}
+
+						WorldGen.PlaceTile(x, y, TileID.PalmWood, mute: true);
+						changed = true;
+					}
 				}
 			}
 		}
@@ -95,7 +124,7 @@ internal static class VillageFortification
 			SyncArea(new Rectangle(startX, deckY - 2, span, ForestHouse.OceanStiltDepth + 3));
 		}
 
-		return changed;
+		return true;
 	}
 
 	private static bool TryBuildUndergroundConnector(VillageBiome biome, Point originA, Point originB)
@@ -112,71 +141,203 @@ internal static class VillageFortification
 			return false;
 		}
 
-		int topY = Math.Min(leftFloor, rightFloor) - 4;
-		int bottomY = Math.Max(leftFloor, rightFloor) + 2;
-		Rectangle corridor = new(startX, topY, span, bottomY - topY + 1);
-		if (!WorldGen.InWorld(corridor.Left, corridor.Top, 8) || !WorldGen.InWorld(corridor.Right, corridor.Bottom, 8)
-			|| VillageBiomeCatalog.IsProtectedStructureNear(corridor)
-			|| HasPlayerIn(corridor))
+		ReadOnlySpan<int> shifts = [0, -2, 2, -4, 4];
+		int[] pathY = new int[span];
+		bool foundValidPath = false;
+		foreach (int shift in shifts)
+		{
+			if (!BuildConnectorProfile(leftFloor, rightFloor, shift, pathY))
+			{
+				continue;
+			}
+
+			if (CanBuildConnectorProfile(startX, pathY))
+			{
+				foundValidPath = true;
+				break;
+			}
+		}
+
+		if (!foundValidPath)
 		{
 			return false;
 		}
 
-		// Verify corridor has no liquids, wires, chests, or non-natural obstacles before building platforms/tunnel.
-		for (int x = corridor.Left; x < corridor.Right; x++)
+		int minY = int.MaxValue;
+		int maxY = int.MinValue;
+		bool changed = false;
+		using (VillageOreHistory.BeginVillagePlacement())
 		{
-			for (int y = corridor.Top; y < corridor.Bottom; y++)
+			for (int i = 0; i < span; i++)
 			{
-				Tile tile = Main.tile[x, y];
-				if (tile.LiquidAmount != 0 || tile.HasActuator
-					|| tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire
-					|| (tile.HasTile && TileID.Sets.BasicChest[tile.TileType]))
+				int x = startX + i;
+				int currentY = pathY[i];
+				minY = Math.Min(minY, currentY - 3);
+				maxY = Math.Max(maxY, currentY);
+
+				// Carve only validated natural cave rock/dirt/mud along the 3-tile tall tunnel.
+				for (int dy = 1; dy <= 3; dy++)
+				{
+					int wy = currentY - dy;
+					Tile blocker = Main.tile[x, wy];
+					if (blocker.HasTile && IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3))
+					{
+						WorldGen.KillTile(x, wy, noItem: true);
+						changed = true;
+					}
+				}
+
+				// Place platform bridge where there is open air below the walkway.
+				Tile floor = Main.tile[x, currentY];
+				if (!floor.HasTile)
+				{
+					WorldGen.PlaceTile(x, currentY, TileID.Platforms, mute: true);
+					changed = true;
+				}
+			}
+		}
+
+		if (changed)
+		{
+			SyncArea(new Rectangle(startX, minY - 1, span, maxY - minY + 3));
+		}
+
+		return true;
+	}
+
+	private static bool BuildConnectorProfile(int leftFloor, int rightFloor, int shift, int[] pathY)
+	{
+		int span = pathY.Length;
+		if (span == 0)
+		{
+			return false;
+		}
+
+		if (shift == 0)
+		{
+			int currentY = leftFloor;
+			for (int i = 0; i < span; i++)
+			{
+				if (currentY < rightFloor)
+				{
+					currentY++;
+				}
+				else if (currentY > rightFloor)
+				{
+					currentY--;
+				}
+
+				pathY[i] = currentY;
+			}
+
+			return Math.Abs(pathY[span - 1] - rightFloor) <= 2;
+		}
+
+		int midTarget = (leftFloor + rightFloor) / 2 + shift;
+		int current = leftFloor;
+		for (int i = 0; i < span; i++)
+		{
+			int remaining = span - 1 - i;
+			int goal = Math.Abs(rightFloor - current) >= remaining ? rightFloor : midTarget;
+			if (current < goal)
+			{
+				current++;
+			}
+			else if (current > goal)
+			{
+				current--;
+			}
+
+			pathY[i] = current;
+		}
+
+		return Math.Abs(pathY[span - 1] - rightFloor) <= 2;
+	}
+
+	private static bool CanBuildConnectorProfile(int startX, int[] pathY)
+	{
+		for (int i = 0; i < pathY.Length; i++)
+		{
+			int x = startX + i;
+			int walkY = pathY[i];
+			if (!WorldGen.InWorld(x, walkY - 4, 8) || !WorldGen.InWorld(x, walkY + 1, 8))
+			{
+				return false;
+			}
+
+			Rectangle stepRect = new(x, walkY - 3, 1, 4);
+			if (VillageBiomeCatalog.IsProtectedStructureNear(stepRect)
+				|| !VillageSystem.CanPlaceInStructures(GenVars.structures, stepRect, padding: 2)
+				|| HasPlayerIn(stepRect))
+			{
+				return false;
+			}
+
+			Tile floor = Main.tile[x, walkY];
+			if (!IsSafeConnectorSpace(x, walkY, floor))
+			{
+				return false;
+			}
+
+			if (floor.HasTile && !WorldGen.SolidOrSlopedTile(floor) && !TileID.Sets.Platforms[floor.TileType])
+			{
+				return false;
+			}
+
+			for (int dy = 1; dy <= 3; dy++)
+			{
+				int wy = walkY - dy;
+				Tile blocker = Main.tile[x, wy];
+				if (!IsSafeConnectorSpace(x, wy, blocker))
+				{
+					return false;
+				}
+
+				if (blocker.HasTile && !IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3))
 				{
 					return false;
 				}
 			}
 		}
 
-		bool changed = false;
-		int currentY = leftFloor;
-		for (int x = startX; x <= endX; x++)
+		return true;
+	}
+
+	private static bool IsSafeConnectorSpace(int x, int y, Tile tile) =>
+		IsSafeAir(tile)
+		&& IsUnmarked(tile)
+		&& VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType)
+		&& !VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
+		&& (!tile.HasTile || (!TileID.Sets.BasicChest[tile.TileType] && Chest.FindChestByGuessing(x, y) < 0));
+
+	private static bool IsSafeCarvableNaturalTile(int x, int y, Tile tile, bool checkCeilingAbove)
+	{
+		if (!tile.HasUnactuatedTile
+			|| !IsCarvableNaturalBlock(tile.TileType)
+			|| !IsUnmarked(tile)
+			|| !IsSafeAir(tile)
+			|| !VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType)
+			|| VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
+			|| VillageOreHistory.VillageTiles.Contains(new Point(x, y)))
 		{
-			if (currentY < rightFloor)
-			{
-				currentY++;
-			}
-			else if (currentY > rightFloor)
-			{
-				currentY--;
-			}
+			return false;
+		}
 
-			// Carve a short 3-tile tall natural tunnel if blocked by soft natural cave rock/dirt/mud.
-			for (int dy = 1; dy <= 3; dy++)
-			{
-				int wy = currentY - dy;
-				Tile blocker = Main.tile[x, wy];
-				if (blocker.HasTile && IsCarvableNaturalBlock(blocker.TileType))
-				{
-					WorldGen.KillTile(x, wy, noItem: true);
-					changed = true;
-				}
-			}
+		Tile above = Main.tile[x, y - 1];
+		if (above.HasTile && (TileID.Sets.BasicChest[above.TileType] || Chest.FindChestByGuessing(x, y - 1) >= 0))
+		{
+			return false;
+		}
 
-			// Place platform bridge where there is open air below the walkway.
-			Tile floor = Main.tile[x, currentY];
-			if (!floor.HasTile)
+		if (checkCeilingAbove)
+		{
+			if (above.LiquidAmount != 0 || (above.HasTile && TileID.Sets.Falling[above.TileType]))
 			{
-				WorldGen.PlaceTile(x, currentY, TileID.Platforms, mute: true);
-				changed = true;
+				return false;
 			}
 		}
 
-		if (changed)
-		{
-			SyncArea(corridor);
-		}
-
-		return changed;
+		return true;
 	}
 
 	internal static bool TryBuildTownFortificationStage(VillageBiome biome, Rectangle villageBounds,
@@ -188,12 +349,15 @@ internal static class VillageFortification
 		}
 
 		VillageBiomeSpec spec = VillageBiomeCatalog.Get(biome);
-		return spec.FortificationKind switch
+		using (VillageOreHistory.BeginVillagePlacement())
 		{
-			TownFortificationKind.SurfaceFort => BuildSurfaceFortStage(spec, villageBounds, houseOrigins, stage),
-			TownFortificationKind.OceanHarborFort => BuildOceanHarborFortStage(spec, houseOrigins, stage),
-			_ => BuildUndergroundFortressStage(spec, houseOrigins, stage),
-		};
+			return spec.FortificationKind switch
+			{
+				TownFortificationKind.SurfaceFort => BuildSurfaceFortStage(spec, villageBounds, houseOrigins, stage),
+				TownFortificationKind.OceanHarborFort => BuildOceanHarborFortStage(spec, houseOrigins, stage),
+				_ => BuildUndergroundFortressStage(spec, houseOrigins, stage),
+			};
+		}
 	}
 
 	private static bool BuildSurfaceFortStage(VillageBiomeSpec spec, Rectangle villageBounds,
@@ -251,7 +415,8 @@ internal static class VillageFortification
 		}
 
 		Rectangle area = new(x - 1, ground - 7, 4, 7);
-		if (!CanPlaceFortificationArea(area))
+		Rectangle fullBounds = new(x - 1, ground - 8, 4, 8);
+		if (!CanPlaceFortificationArea(area, fullBounds))
 		{
 			return false;
 		}
@@ -284,7 +449,8 @@ internal static class VillageFortification
 		const int towerWidth = 5;
 		const int towerHeight = 9;
 		Rectangle area = new(leftX, ground - towerHeight, towerWidth, towerHeight);
-		if (!CanPlaceFortificationArea(area))
+		Rectangle fullBounds = new(leftX, ground - towerHeight, towerWidth, towerHeight + 1);
+		if (!CanPlaceFortificationArea(area, fullBounds))
 		{
 			return false;
 		}
@@ -334,7 +500,8 @@ internal static class VillageFortification
 		const int width = 5;
 		const int height = 7;
 		Rectangle area = new(leftX, ground - height, width, height);
-		if (!CanPlaceFortificationArea(area))
+		Rectangle fullBounds = new(leftX, ground - height, width, height + 1);
+		if (!CanPlaceFortificationArea(area, fullBounds))
 		{
 			return false;
 		}
@@ -364,7 +531,8 @@ internal static class VillageFortification
 		const int keepHeight = 6;
 		int startX = leftX + 2;
 		Rectangle area = new(startX, topY, keepWidth, keepHeight);
-		if (!CanPlaceFortificationArea(area))
+		Rectangle fullBounds = new(startX, topY - 1, keepWidth, keepHeight + 1);
+		if (!CanPlaceFortificationArea(area, fullBounds))
 		{
 			return false;
 		}
@@ -395,11 +563,12 @@ internal static class VillageFortification
 		return true;
 	}
 
-	private static bool CanPlaceFortificationArea(Rectangle area)
+	private static bool CanPlaceFortificationArea(Rectangle area, Rectangle fullBounds)
 	{
-		if (!WorldGen.InWorld(area.Left, area.Top, 8) || !WorldGen.InWorld(area.Right, area.Bottom, 8)
-			|| VillageBiomeCatalog.IsProtectedStructureNear(area)
-			|| HasPlayerIn(area))
+		if (!WorldGen.InWorld(fullBounds.Left, fullBounds.Top, 8) || !WorldGen.InWorld(fullBounds.Right, fullBounds.Bottom, 8)
+			|| VillageBiomeCatalog.IsProtectedStructureNear(fullBounds)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, fullBounds, padding: 2)
+			|| HasPlayerIn(fullBounds))
 		{
 			return false;
 		}
@@ -409,8 +578,7 @@ internal static class VillageFortification
 			for (int y = area.Top; y < area.Bottom; y++)
 			{
 				Tile tile = Main.tile[x, y];
-				if (tile.HasTile || tile.LiquidAmount != 0 || tile.HasActuator
-					|| tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire)
+				if (tile.HasTile || !IsSafeAir(tile) || !IsUnmarked(tile) || VillageOreHistory.IsPlayerModifiedTileOrWall(x, y))
 				{
 					return false;
 				}
@@ -446,6 +614,10 @@ internal static class VillageFortification
 		if (!tile.HasTile)
 		{
 			WorldGen.PlaceTile(x, y, tileType, mute: true);
+			if (VillageOreHistory.PlacingVillageContent && Main.tile[x, y].HasTile)
+			{
+				VillageOreHistory.RecordVillageTile(x, y);
+			}
 		}
 	}
 
@@ -457,9 +629,11 @@ internal static class VillageFortification
 		}
 
 		Tile tile = Main.tile[x, y];
-		if (tile.WallType == WallID.None || VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType))
+		if (!VillageOreHistory.HasPlayerWall(x, y)
+			&& (tile.WallType == WallID.None || VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType)))
 		{
 			tile.WallType = wallType;
+			VillageOreHistory.RecordVillageWall(x, y);
 			WorldGen.SquareWallFrame(x, y);
 		}
 	}
@@ -467,6 +641,11 @@ internal static class VillageFortification
 	private static bool IsSafeAir(Tile tile) =>
 		tile.LiquidAmount == 0 && !tile.HasActuator
 		&& !tile.RedWire && !tile.BlueWire && !tile.GreenWire && !tile.YellowWire;
+
+	private static bool IsUnmarked(Tile tile) =>
+		tile.TileColor == PaintID.None && tile.WallColor == PaintID.None
+		&& !tile.IsTileInvisible && !tile.IsTileFullbright
+		&& !tile.IsWallInvisible && !tile.IsWallFullbright;
 
 	private static bool IsCarvableNaturalBlock(ushort type) =>
 		type is TileID.Dirt or TileID.Stone or TileID.Mud or TileID.ClayBlock or TileID.Silt or TileID.Slush

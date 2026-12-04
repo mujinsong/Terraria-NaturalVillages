@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: 猎户
 		}
 	}
+
+	WildResident.DisplayName: 流浪居民
 }
 
 Items: {

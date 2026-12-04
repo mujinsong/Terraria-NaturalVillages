@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Cazador
 		}
 	}
+
+	WildResident.DisplayName: Aldeano errante
 }
 
 Items: {

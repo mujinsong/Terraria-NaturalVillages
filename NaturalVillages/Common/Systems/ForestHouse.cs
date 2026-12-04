@@ -114,20 +114,38 @@ internal static class ForestHouse
 			return null;
 		}
 
+		Point coreAnchor = anchors[0];
+		var orderedAnchors = new List<Point>(anchors);
+		orderedAnchors.Sort((a, b) =>
+		{
+			int da = (a.X - coreAnchor.X) * (a.X - coreAnchor.X) + (a.Y - coreAnchor.Y) * (a.Y - coreAnchor.Y);
+			int db = (b.X - coreAnchor.X) * (b.X - coreAnchor.X) + (b.Y - coreAnchor.Y) * (b.Y - coreAnchor.Y);
+			return da.CompareTo(db);
+		});
+
+		const int Unbounded = 100_000;
 		int surface = (int)Main.worldSurface;
 		VillageLayer layer = VillageBiomeCatalog.Get(biome).Layer;
 		if (layer == VillageLayer.Surface)
 		{
-			ReadOnlySpan<int> surfaceBands = [180, 460, 820];
+			ReadOnlySpan<(int BandRadius, int CoreLimitX)> surfaceTiers =
+			[
+				(48, 96),
+				(96, 160),
+				(160, 240),
+				(260, 420),
+				(820, Unbounded),
+			];
 			var visitedColumns = new HashSet<int>();
-			foreach (int maxDistance in surfaceBands)
+			foreach ((int maxDistance, int coreLimitX) in surfaceTiers)
 			{
 				for (int distance = 0; distance <= maxDistance; distance++)
 				{
-					foreach (Point anchor in anchors)
+					foreach (Point anchor in orderedAnchors)
 					{
 						int rightColumn = anchor.X + distance;
-						if (visitedColumns.Add(rightColumn)
+						if (Math.Abs(rightColumn - coreAnchor.X) <= coreLimitX
+							&& visitedColumns.Add(rightColumn)
 							&& FindSurfaceSiteForExpansion(rightColumn, surface, biome, canReserve, structures, ruinedHouses) is Point rightSite)
 						{
 							return rightSite;
@@ -136,7 +154,8 @@ internal static class ForestHouse
 						if (distance > 0)
 						{
 							int leftColumn = anchor.X - distance;
-							if (visitedColumns.Add(leftColumn)
+							if (Math.Abs(leftColumn - coreAnchor.X) <= coreLimitX
+								&& visitedColumns.Add(leftColumn)
 								&& FindSurfaceSiteForExpansion(leftColumn, surface, biome, canReserve, structures, ruinedHouses) is Point leftSite)
 							{
 								return leftSite;
@@ -156,25 +175,32 @@ internal static class ForestHouse
 			? Main.maxTilesY - 52
 			: Main.maxTilesY - 220;
 
-		ReadOnlySpan<(int HorizontalRadius, int VerticalRadius)> bands =
+		ReadOnlySpan<(int HorizontalRadius, int VerticalRadius, int CoreLimitX, int CoreLimitY)> caveTiers =
 		[
-			(240, 48),
-			(480, 140),
-			(900, 420),
+			(56, 22, 110, 40),
+			(120, 48, 220, 85),
+			(240, 96, 380, 150),
+			(480, 160, 620, 240),
+			(900, 420, Unbounded, Unbounded),
 		];
-		foreach ((int horizontalRadius, int verticalRadius) in bands)
+		foreach ((int horizontalRadius, int verticalRadius, int coreLimitX, int coreLimitY) in caveTiers)
 		{
 			var visited = new HashSet<(int Column, int BandAnchorY)>();
 			for (int distance = 0; distance <= horizontalRadius; distance++)
 			{
-				foreach (Point anchor in anchors)
+				foreach (Point anchor in orderedAnchors)
 				{
-					int firstGround = Math.Max(layerFirstY, anchor.Y - verticalRadius);
-					int lastGround = Math.Min(layerLastY, anchor.Y + verticalRadius);
-					int anchorBucket = anchor.Y / 8;
+					int firstGround = Math.Max(layerFirstY, Math.Max(anchor.Y - verticalRadius, coreAnchor.Y - coreLimitY));
+					int lastGround = Math.Min(layerLastY, Math.Min(anchor.Y + verticalRadius, coreAnchor.Y + coreLimitY));
+					if (firstGround > lastGround)
+					{
+						continue;
+					}
 
+					int anchorBucket = anchor.Y / 8;
 					int rightColumn = anchor.X + distance;
-					if (visited.Add((rightColumn, anchorBucket))
+					if (Math.Abs(rightColumn - coreAnchor.X) <= coreLimitX
+						&& visited.Add((rightColumn, anchorBucket))
 						&& FindCaveSite(rightColumn, firstGround, lastGround, biome, canReserve, structures, anchor.Y, ruinedHouses) is Point rightSite)
 					{
 						return rightSite;
@@ -183,7 +209,8 @@ internal static class ForestHouse
 					if (distance > 0)
 					{
 						int leftColumn = anchor.X - distance;
-						if (visited.Add((leftColumn, anchorBucket))
+						if (Math.Abs(leftColumn - coreAnchor.X) <= coreLimitX
+							&& visited.Add((leftColumn, anchorBucket))
 							&& FindCaveSite(leftColumn, firstGround, lastGround, biome, canReserve, structures, anchor.Y, ruinedHouses) is Point leftSite)
 						{
 							return leftSite;
@@ -1036,6 +1063,159 @@ internal static class ForestHouse
 
 			return TryPlaceBanner(origin, blueprint.Primary);
 		}
+	}
+
+	internal static bool TryRepairHouse(Point origin, HouseBlueprint blueprint)
+	{
+		if (!WorldGen.InWorld(origin.X, origin.Y, 20) || !HasBanner(origin))
+		{
+			return false;
+		}
+
+		Rectangle plot = PlotBounds(origin);
+		if (VillageBiomeCatalog.IsProtectedStructureNear(plot)
+			|| !VillageSystem.CanPlaceInStructures(GenVars.structures, plot, padding: 2))
+		{
+			return false;
+		}
+
+		Rectangle work = new(origin.X * 16, origin.Y * 16, Width * 16, (Height + FoundationDepth) * 16);
+		foreach (Player player in Main.ActivePlayers)
+		{
+			if (!player.dead && player.Hitbox.Intersects(work))
+			{
+				return false;
+			}
+		}
+
+		bool repaired = false;
+		ushort postTile = VillageBiomeCatalog.Get(blueprint.Primary).FrameTile;
+		using (VillageOreHistory.BeginVillagePlacement())
+		{
+			foreach (int postColumn in PostColumns)
+			{
+				int x = origin.X + postColumn;
+				int ground = FindSiteGroundY(x, origin, blueprint);
+				if (ground < 0)
+				{
+					continue;
+				}
+
+				for (int y = ground - 1; y >= origin.Y + Height; y--)
+				{
+					Tile tile = Main.tile[x, y];
+					if (!tile.HasTile && !HasOtherObstruction(tile) && !VillageOreHistory.HasPlayerTile(x, y)
+						&& PlaceSolidBlock(x, y, postTile, trimGrowth: false))
+					{
+						repaired = true;
+					}
+				}
+			}
+
+			for (int y = Height - 1; y >= 0; y--)
+			{
+				for (int x = 0; x < Width; x++)
+				{
+					if (!IsFrame(x, y))
+					{
+						continue;
+					}
+
+					int wx = origin.X + x;
+					int wy = origin.Y + y;
+					Tile tile = Main.tile[wx, wy];
+					if (!tile.HasTile && !HasOtherObstruction(tile) && !VillageOreHistory.HasPlayerTile(wx, wy)
+						&& PlaceSolidBlock(wx, wy, GetPlannedFrameTile(x, y, blueprint), trimGrowth: false))
+					{
+						repaired = true;
+					}
+				}
+			}
+
+			for (int y = 1; y < Height - 1; y++)
+			{
+				for (int x = 1; x < Width - 1; x++)
+				{
+					int wx = origin.X + x;
+					int wy = origin.Y + y;
+					Tile tile = Main.tile[wx, wy];
+					if (tile.WallType == WallID.None && !HasOtherObstruction(tile) && !VillageOreHistory.HasPlayerWall(wx, wy))
+					{
+						ushort targetWall = GetPlannedWall(x, y, blueprint);
+						WorldGen.PlaceWall(wx, wy, targetWall, mute: true);
+						if (tile.WallType == targetWall)
+						{
+							VillageOreHistory.RecordVillageWall(wx, wy);
+							WorldGen.SquareWallFrame(wx, wy);
+							repaired = true;
+						}
+					}
+				}
+			}
+
+			bool doorOpen = !GetOpenDoorBounds(origin).IsEmpty;
+			bool hasAnyInteriorTorch = HasInteriorTorchOrFallbackChest(origin);
+			foreach (Furnishing furniture in Furniture)
+			{
+				if (furniture.Type == TileID.ClosedDoor && doorOpen)
+				{
+					continue;
+				}
+
+				if (furniture.Type == TileID.Torches && hasAnyInteriorTorch)
+				{
+					continue;
+				}
+
+				Rectangle area = furniture.Bounds;
+				area.Offset(origin.X, origin.Y);
+				if (IsAreaClearForRepair(area) && PlaceFurniture(origin, furniture))
+				{
+					repaired = true;
+				}
+			}
+		}
+
+		return repaired;
+	}
+
+	private static bool HasInteriorTorchOrFallbackChest(Point origin)
+	{
+		if (Chest.FindChest(origin.X + 9, origin.Y + Height - 3) >= 0)
+		{
+			return true;
+		}
+
+		for (int x = origin.X + 1; x < origin.X + Width - 1; x++)
+		{
+			for (int y = origin.Y + 1; y < origin.Y + Height - 1; y++)
+			{
+				Tile tile = Main.tile[x, y];
+				if (tile.HasUnactuatedTile && tile.TileType == TileID.Torches)
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	private static bool IsAreaClearForRepair(Rectangle area)
+	{
+		for (int y = area.Top; y < area.Bottom; y++)
+		{
+			for (int x = area.Left; x < area.Right; x++)
+			{
+				Tile tile = Main.tile[x, y];
+				if (tile.HasTile || HasOtherObstruction(tile) || VillageOreHistory.HasPlayerTile(x, y))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	internal static ushort GetPlannedFrameTile(int x, int y, HouseBlueprint blueprint)

@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Myśliwy
 		}
 	}
+
+	WildResident.DisplayName: Wędrowny mieszkaniec
 }
 
 Items: {

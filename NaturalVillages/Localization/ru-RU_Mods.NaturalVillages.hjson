@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Охотник
 		}
 	}
+
+	WildResident.DisplayName: Странствующий житель
 }
 
 Items: {

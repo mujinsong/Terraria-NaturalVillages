@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Jäger
 		}
 	}
+
+	WildResident.DisplayName: Umherziehender Bewohner
 }
 
 Items: {

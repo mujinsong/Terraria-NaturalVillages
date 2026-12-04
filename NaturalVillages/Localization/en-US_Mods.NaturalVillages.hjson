@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Hunter
 		}
 	}
+
+	WildResident.DisplayName: Wandering Resident
 }
 
 Items: {

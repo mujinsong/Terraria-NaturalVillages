@@ -28,7 +28,7 @@ public sealed class VillageResident : ModNPC
 	private const float MeleeReach = 24;
 	private const float AttackRange = 24 * 16;
 	private const float CounterattackRange = 16 * 16;
-	private const float JumpSpeed = -5.1f;
+	private const float JumpSpeed = -7.4f;
 	private const int MinimumHuntStepLimit = 128;
 	private const int MaximumHuntStepLimit = 2000;
 	private const int HuntStallLimit = 120;
@@ -66,6 +66,8 @@ public sealed class VillageResident : ModNPC
 	private Vector2? huntTarget;
 	private float bestWaypointDistance;
 	private int huntStallTicks;
+	private bool huntRoamActive;
+	private int monsterHitImmunityTicks;
 
 	internal int VillageId => villageId;
 	internal int HouseholdId => householdId;
@@ -73,6 +75,7 @@ public sealed class VillageResident : ModNPC
 	internal byte VisualSeed => visualSeed;
 	internal bool IsTownUpgraded => isTownUpgraded;
 	internal bool IsWild => isWild;
+	internal ResidentRole Role => role;
 	internal int AttackPlayer => attackPlayer;
 	internal int AttackTarget => attackTarget;
 	internal int PersonalHostileVillageId => personalHostileVillageId;
@@ -111,7 +114,7 @@ public sealed class VillageResident : ModNPC
 			return true;
 		}
 
-		return false;
+		return VillageRaidGlobalNPC.CanMonsterDamageResident(attacker);
 	}
 
 	public override bool? CanBeHitByItem(Player player, Item item) => CanBeAttackedBy(player);
@@ -124,6 +127,11 @@ public sealed class VillageResident : ModNPC
 			return shooterVillage > 0 && villageId > 0 && shooterVillage != villageId
 				&& (VillageSystem.AreVillagesHostile(villageId, shooterVillage)
 					|| personalHostileVillageId == shooterVillage);
+		}
+
+		if (projectile.hostile && !projectile.friendly && !projectile.trap && !VillageRaidGlobalNPC.IsBossNearby(NPC.Center))
+		{
+			return true;
 		}
 
 		if (projectile.trap || projectile.hostile || projectile.npcProj
@@ -169,6 +177,11 @@ public sealed class VillageResident : ModNPC
 
 		lastHitByEnemyVillage = false;
 		targetSearchDelay = 0;
+		if (projectile.hostile && !projectile.friendly)
+		{
+			return;
+		}
+
 		if (villageId > 0 && projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -212,6 +225,18 @@ public sealed class VillageResident : ModNPC
 	{
 		lastHitByEnemyVillage = false;
 		targetSearchDelay = 0;
+	}
+
+	internal bool TryTakeMonsterContactHit(NPC monster)
+	{
+		if (monsterHitImmunityTicks > 0 || !VillageRaidGlobalNPC.CanMonsterDamageResident(monster))
+		{
+			return false;
+		}
+
+		monsterHitImmunityTicks = 45;
+		ClearEnemyVillageAttribution();
+		return true;
 	}
 
 	public override void OnKill()
@@ -416,25 +441,31 @@ public sealed class VillageResident : ModNPC
 		}
 	}
 
-	public override Color? GetAlpha(Color drawColor)
+	internal static Color GetMapTint(VillageBiome biome, ResidentRole role)
 	{
-		Color roleTint = role switch
-		{
-			ResidentRole.Farmer => new Color(175, 255, 155),
-			ResidentRole.Miner => new Color(148, 206, 255),
-			ResidentRole.Rancher => new Color(255, 211, 137),
-			ResidentRole.MeleeSoldier => new Color(255, 143, 134),
-			ResidentRole.RangedSoldier => new Color(143, 255, 240),
-			ResidentRole.Hunter => new Color(220, 177, 255),
-			_ => Color.White,
-		};
-
-		Color biomeTint = VillageBiomeCatalog.Get(residentStyle).OutfitTint;
-		Color combined = new(
+		Color roleTint = GetRoleTint(role);
+		Color biomeTint = VillageBiomeCatalog.Get(biome).OutfitTint;
+		return new Color(
 			(byte)(roleTint.R * biomeTint.R / 255),
 			(byte)(roleTint.G * biomeTint.G / 255),
 			(byte)(roleTint.B * biomeTint.B / 255),
 			255);
+	}
+
+	private static Color GetRoleTint(ResidentRole targetRole) => targetRole switch
+	{
+		ResidentRole.Farmer => new Color(175, 255, 155),
+		ResidentRole.Miner => new Color(148, 206, 255),
+		ResidentRole.Rancher => new Color(255, 211, 137),
+		ResidentRole.MeleeSoldier => new Color(255, 143, 134),
+		ResidentRole.RangedSoldier => new Color(143, 255, 240),
+		ResidentRole.Hunter => new Color(220, 177, 255),
+		_ => Color.White,
+	};
+
+	public override Color? GetAlpha(Color drawColor)
+	{
+		Color combined = GetMapTint(residentStyle, role);
 
 		return new Color(
 			(byte)(drawColor.R * combined.R / 255),
@@ -513,6 +544,11 @@ public sealed class VillageResident : ModNPC
 			jumpDelay--;
 		}
 
+		if (monsterHitImmunityTicks > 0)
+		{
+			monsterHitImmunityTicks--;
+		}
+
 		if (isWild)
 		{
 			UpdateWildMovement();
@@ -584,7 +620,8 @@ public sealed class VillageResident : ModNPC
 			return;
 		}
 
-		if (NPC.ai[3] != 0 || (role == ResidentRole.Hunter && Main.dayTime && !revengeDay && !IsWithinTerritory(NPC.Center)))
+		if (NPC.ai[3] != 0
+			|| (role == ResidentRole.Hunter && Main.dayTime && !revengeDay && !IsWithinTerritory(NPC.Center) && !huntRoamActive))
 		{
 			NPC.velocity.X = 0;
 			return;
@@ -645,6 +682,23 @@ public sealed class VillageResident : ModNPC
 			{
 				SetHuntTarget(huntRoute[++huntWaypointIndex]);
 			}
+			else if (!huntRoamActive)
+			{
+				huntRoamActive = true;
+				float span = 28f * 16f;
+				float roamLeft = huntDirection < 0
+					? Math.Max(48f * 16f, waypoint.X - span)
+					: Math.Max(territory.Right + 24f, waypoint.X - span);
+				float roamRight = huntDirection < 0
+					? Math.Min(territory.Left - 24f, waypoint.X + span)
+					: Math.Min((Main.maxTilesX - 48f) * 16f, waypoint.X + span);
+				if (roamRight > roamLeft + 32f)
+				{
+					NPC.ai[0] = roamLeft;
+					NPC.ai[1] = roamRight;
+				}
+				SetHuntTarget(null);
+			}
 
 			return;
 		}
@@ -688,7 +742,7 @@ public sealed class VillageResident : ModNPC
 		int tilesToBorder = direction < 0
 			? startX - territoryPixels.Left / 16
 			: territoryPixels.Right / 16 - startX;
-		int stepLimit = Math.Clamp(Math.Max(0, tilesToBorder) + 20, MinimumHuntStepLimit, MaximumHuntStepLimit);
+		int stepLimit = Math.Clamp(Math.Max(0, tilesToBorder) + 72, MinimumHuntStepLimit, MaximumHuntStepLimit);
 		int maxGroundY = Math.Min(Main.maxTilesY - 40, territoryPixels.Bottom / 16 + HunterExtraDepthTiles - 4);
 		Vector2 previous = startBottom;
 		bool crossedOutside = false;
@@ -717,7 +771,7 @@ public sealed class VillageResident : ModNPC
 			{
 				crossedOutside = true;
 				lastOutsideFooting = footing;
-				if (++extraOutsideSteps >= 12)
+				if (++extraOutsideSteps >= 56)
 				{
 					break;
 				}
@@ -751,7 +805,7 @@ public sealed class VillageResident : ModNPC
 
 	private static (Vector2 Bottom, int TileY)? FindHuntFooting(int x, int previousY, float previousBottomY, int direction, int maxGroundY)
 	{
-		for (int y = previousY - 2; y <= previousY + 3; y++)
+		for (int y = previousY - 4; y <= previousY + 3; y++)
 		{
 			if (y > maxGroundY || !WorldGen.InWorld(x, y, 8)
 				|| !ResidentPhysics.TryStandOn(x, y, HitboxWidth, HitboxHeight, allowPlatforms: true, out Vector2 bottom, direction))
@@ -787,6 +841,7 @@ public sealed class VillageResident : ModNPC
 		huntPlanned = false;
 		huntRoute = null;
 		huntRetryCount = 0;
+		huntRoamActive = false;
 		SetHuntTarget(null);
 	}
 
@@ -1061,13 +1116,13 @@ public sealed class VillageResident : ModNPC
 				return;
 			}
 
-			attackDelay = upgraded ? 38 : 48;
+			attackDelay = upgraded ? 76 : 96;
 			int damage = (role == ResidentRole.RangedSoldier ? 12 : 10) + (upgraded ? 4 : 0);
 			FireRangedVolley(target.Center - NPC.Center, damage, ResidentArrow.ModeHostilePlayer);
 			return;
 		}
 
-		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 35) : 48;
+		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 56 : 70) : 72;
 		if (Main.netMode == NetmodeID.SinglePlayer || target.whoAmI == Main.myPlayer)
 		{
 			int damage = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 22) : 14;
@@ -1105,13 +1160,13 @@ public sealed class VillageResident : ModNPC
 		bool upgraded = HasUpgradedWeapon;
 		if (ranged)
 		{
-			attackDelay = upgraded ? 38 : 48;
+			attackDelay = upgraded ? 76 : 96;
 			int damage = (role == ResidentRole.RangedSoldier ? 15 : 13) + (upgraded ? 5 : 0);
 			FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeHostileVillage);
 			return;
 		}
 
-		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 28 : 35) : 48;
+		attackDelay = role == ResidentRole.MeleeSoldier ? (upgraded ? 56 : 70) : 72;
 		int meleeDamage = role == ResidentRole.MeleeSoldier ? (upgraded ? 24 : 18) : 12;
 		if (enemy.ModNPC is VillageResident victim)
 		{
@@ -1151,7 +1206,7 @@ public sealed class VillageResident : ModNPC
 		}
 
 		bool upgraded = HasUpgradedWeapon;
-		attackDelay = melee ? (upgraded ? 28 : 35) : (upgraded ? 40 : 50);
+		attackDelay = melee ? (upgraded ? 56 : 70) : (upgraded ? 76 : 96);
 		if (melee)
 		{
 			enemy.SimpleStrikeNPC(upgraded ? 24 : 16, direction, knockBack: 2f, noPlayerInteraction: true);
@@ -1194,13 +1249,13 @@ public sealed class VillageResident : ModNPC
 			}
 		}
 
-		bool wantsJump = difference.Y < -12f || (NPC.collideX && NPC.velocity.X != 0);
+		bool wantsJump = difference.Y < -10f || (NPC.collideX && NPC.velocity.X != 0);
 		bool wantsSwim = NPC.wet && (difference.Y < -8f || (NPC.collideX && NPC.velocity.X != 0));
 		if (jumpDelay == 0 && (NPC.collideY && wantsJump || wantsSwim)
 			&& ResidentPhysics.HasClearance(NPC.position - new Vector2(0, 12), NPC.width, NPC.height))
 		{
 			NPC.velocity.Y = JumpSpeed;
-			jumpDelay = wantsSwim ? 16 : 24;
+			jumpDelay = wantsSwim ? 14 : 18;
 		}
 	}
 

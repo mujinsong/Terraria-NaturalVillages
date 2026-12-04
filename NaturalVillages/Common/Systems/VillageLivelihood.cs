@@ -13,7 +13,7 @@ namespace NaturalVillages.Common.Systems;
 
 internal static class VillageLivelihood
 {
-	private const int CageLimit = 2;
+	private const int CageLimit = 3;
 	private const int MineRadius = 40;
 	private const int MineSearchLimit = 600;
 	private const int WorkerWidth = 18;
@@ -672,6 +672,7 @@ internal static class VillageLivelihood
 
 		if (activeCages.Count >= CageLimit)
 		{
+			TryDepositRancherProduce(house, activeCages, state);
 			completed = true;
 			return existingCare;
 		}
@@ -682,13 +683,20 @@ internal static class VillageLivelihood
 		int type;
 		if (starterAnimals < CageLimit)
 		{
-			type = underground ? TileID.SnailCage : starterAnimals == 0 ? TileID.BunnyCage : TileID.SquirrelCage;
+			type = underground
+				? (starterAnimals == 1 ? TileID.GlowingSnailCage : TileID.SnailCage)
+				: starterAnimals == 0 ? TileID.BunnyCage : starterAnimals == 1 ? TileID.SquirrelCage : TileID.BirdCage;
 		}
 		else
 		{
 			capture = FindCritter(territory, underground);
 			if (capture is null)
 			{
+				if (activeCages.Count > 0 && TryDepositRancherProduce(house, activeCages, state))
+				{
+					completed = true;
+				}
+
 				return existingCare;
 			}
 
@@ -697,6 +705,11 @@ internal static class VillageLivelihood
 
 		if (!TryPlaceCage(house, territory, reservedPlots, type, out Rectangle pen))
 		{
+			if (activeCages.Count > 0 && TryDepositRancherProduce(house, activeCages, state))
+			{
+				completed = true;
+			}
+
 			return existingCare;
 		}
 
@@ -716,8 +729,35 @@ internal static class VillageLivelihood
 		// Keep records only for cages that still exist. A destroyed cage does not return its starter animal.
 		activeCages.Add(new TagCompound { ["X"] = pen.X, ["Y"] = pen.Y, ["Type"] = type });
 		state["Cages"] = activeCages;
+		TryDepositRancherProduce(house, activeCages, state);
 		completed = true;
 		return Feet(pen.X + pen.Width / 2, pen.Bottom);
+	}
+
+	private static bool TryDepositRancherProduce(Point house, IReadOnlyList<TagCompound> activeCages, TagCompound state)
+	{
+		if (activeCages.Count == 0)
+		{
+			return false;
+		}
+
+		TagCompound chosen = activeCages[Main.rand.Next(activeCages.Count)];
+		int itemType = RancherProduceItem(chosen.GetInt("Type"));
+		return itemType != ItemID.None && TryDepositItem(house, state, itemType);
+	}
+
+	private static int RancherProduceItem(int cageType)
+	{
+		bool rareGold = Main.rand.Next(25) == 0;
+		return cageType switch
+		{
+			TileID.BunnyCage => rareGold ? ItemID.GoldBunny : ItemID.Bunny,
+			TileID.SquirrelCage => rareGold ? ItemID.SquirrelGold : ItemID.Squirrel,
+			TileID.BirdCage => rareGold ? ItemID.GoldBird : ItemID.Bird,
+			TileID.SnailCage => rareGold ? ItemID.GoldWorm : ItemID.Snail,
+			TileID.GlowingSnailCage => rareGold ? ItemID.GoldWorm : ItemID.GlowingSnail,
+			_ => ItemID.None,
+		};
 	}
 
 	private static NPC? FindCritter(Rectangle territory, bool underground)
@@ -738,7 +778,9 @@ internal static class VillageLivelihood
 	{
 		(NPCID.Bunny, false) => TileID.BunnyCage,
 		(NPCID.Squirrel, false) => TileID.SquirrelCage,
+		(NPCID.Bird, false) => TileID.BirdCage,
 		(NPCID.Snail, true) => TileID.SnailCage,
+		(NPCID.GlowingSnail, true) => TileID.GlowingSnailCage,
 		_ => -1,
 	};
 
@@ -756,11 +798,11 @@ internal static class VillageLivelihood
 					continue;
 				}
 
-				for (int distance = 2; distance <= 26; distance++)
+				for (int distance = 1; distance <= 34; distance++)
 				{
 					int x = side < 0 ? house.X - ForestHouse.WorkAreaWidth - data.Width - distance
 						: house.X + ForestHouse.Width + distance;
-					for (int y = floor - 5; y <= floor + 10; y++)
+					for (int y = floor - 6; y <= floor + 12; y++)
 					{
 						pen = new Rectangle(x, y - data.Height, data.Width, data.Height);
 						if (!WorldGen.InWorld(pen.Left, pen.Top, 8) || !WorldGen.InWorld(pen.Right, pen.Bottom, 8)
@@ -769,7 +811,7 @@ internal static class VillageLivelihood
 							|| !VillageSystem.CanPlaceInStructures(GenVars.structures, pen, padding: 2)
 							|| IsBlockedByOtherHouse(house, pen, side, reservedPlots)
 							|| !HasClearSpace(pen, allowHouseWall: false, allowWildGrowth: true)
-							|| !HasSolidFloor(pen, naturalOnly: true))
+							|| !HasCageFloor(pen))
 						{
 							continue;
 						}
@@ -869,7 +911,7 @@ internal static class VillageLivelihood
 
 	private static bool TryGetFootprint(int x, int y, int type, out Rectangle footprint)
 	{
-		if (type is not (TileID.BunnyCage or TileID.SquirrelCage or TileID.SnailCage))
+		if (type is not (TileID.BunnyCage or TileID.SquirrelCage or TileID.BirdCage or TileID.SnailCage or TileID.GlowingSnailCage))
 		{
 			footprint = Rectangle.Empty;
 			return false;
@@ -1137,6 +1179,21 @@ internal static class VillageLivelihood
 				{
 					return false;
 				}
+			}
+		}
+
+		return true;
+	}
+
+	private static bool HasCageFloor(Rectangle area)
+	{
+		for (int x = area.Left; x < area.Right; x++)
+		{
+			Tile tile = Main.tile[x, area.Bottom];
+			if (!WorldGen.SolidTile(x, area.Bottom) || !IsUnmarked(tile) || tile.IsHalfBlock
+				|| tile.Slope != SlopeType.Solid || VillageOreHistory.HasPlayerTile(x, area.Bottom))
+			{
+				return false;
 			}
 		}
 

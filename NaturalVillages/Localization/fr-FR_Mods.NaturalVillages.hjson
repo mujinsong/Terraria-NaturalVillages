@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Chasseur
 		}
 	}
+
+	WildResident.DisplayName: Villageois errant
 }
 
 Items: {

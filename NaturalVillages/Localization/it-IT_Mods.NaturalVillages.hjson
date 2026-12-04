@@ -12,6 +12,8 @@ NPCs: {
 			Hunter: Cacciatore
 		}
 	}
+
+	WildResident.DisplayName: Abitante errante
 }
 
 Items: {

@@ -737,6 +737,24 @@ public sealed class VillageResident : ModNPC
 		out List<Vector2> waypoints)
 	{
 		waypoints = [];
+		bool prevClosedDoorSolid = Main.tileSolid[TileID.ClosedDoor];
+		bool prevTallGateSolid = Main.tileSolid[TileID.TallGateClosed];
+		Main.tileSolid[TileID.ClosedDoor] = false;
+		Main.tileSolid[TileID.TallGateClosed] = false;
+		try
+		{
+			return TryPlanExternalHuntRouteInternal(startBottom, territoryPixels, direction, waypoints);
+		}
+		finally
+		{
+			Main.tileSolid[TileID.ClosedDoor] = prevClosedDoorSolid;
+			Main.tileSolid[TileID.TallGateClosed] = prevTallGateSolid;
+		}
+	}
+
+	private static Vector2? TryPlanExternalHuntRouteInternal(Vector2 startBottom, Rectangle territoryPixels, int direction,
+		List<Vector2> waypoints)
+	{
 		int startX = (int)(startBottom.X / 16f);
 		int groundY = (int)MathF.Round(startBottom.Y / 16f);
 		int tilesToBorder = direction < 0
@@ -793,14 +811,26 @@ public sealed class VillageResident : ModNPC
 
 	internal static bool TryStepMarchFooting(int x, int previousY, float previousBottomY, int direction, out Vector2 bottom)
 	{
-		if (FindHuntFooting(x, previousY, previousBottomY, direction, Main.maxTilesY - 40) is (Vector2 footing, _))
+		bool prevClosedDoorSolid = Main.tileSolid[TileID.ClosedDoor];
+		bool prevTallGateSolid = Main.tileSolid[TileID.TallGateClosed];
+		Main.tileSolid[TileID.ClosedDoor] = false;
+		Main.tileSolid[TileID.TallGateClosed] = false;
+		try
 		{
-			bottom = footing;
-			return true;
-		}
+			if (FindHuntFooting(x, previousY, previousBottomY, direction, Main.maxTilesY - 40) is (Vector2 footing, _))
+			{
+				bottom = footing;
+				return true;
+			}
 
-		bottom = default;
-		return false;
+			bottom = default;
+			return false;
+		}
+		finally
+		{
+			Main.tileSolid[TileID.ClosedDoor] = prevClosedDoorSolid;
+			Main.tileSolid[TileID.TallGateClosed] = prevTallGateSolid;
+		}
 	}
 
 	private static (Vector2 Bottom, int TileY)? FindHuntFooting(int x, int previousY, float previousBottomY, int direction, int maxGroundY)
@@ -1243,7 +1273,7 @@ public sealed class VillageResident : ModNPC
 		if (NPC.velocity.X != 0)
 		{
 			Collision.StepUp(ref NPC.position, ref NPC.velocity, NPC.width, NPC.height, ref NPC.stepSpeed, ref NPC.gfxOffY);
-			if (NPC.collideX && marchTarget.HasValue && Main.netMode != NetmodeID.MultiplayerClient)
+			if (NPC.collideX && (NPC.ai[3] == 0 || marchTarget.HasValue) && Main.netMode != NetmodeID.MultiplayerClient)
 			{
 				TryOpenBlockingDoor(Math.Sign(NPC.velocity.X));
 			}
@@ -1259,31 +1289,50 @@ public sealed class VillageResident : ModNPC
 		}
 	}
 
-	private void TryOpenBlockingDoor(int moveDirection)
+	private bool TryOpenBlockingDoor(int moveDirection)
 	{
+		if (moveDirection == 0)
+		{
+			return false;
+		}
+
 		int frontX = (int)((NPC.Center.X + moveDirection * (NPC.width / 2f + 4f)) / 16f);
-		int frontY = (int)(NPC.Center.Y / 16f);
-		if (!WorldGen.InWorld(frontX, frontY, 2))
+		ReadOnlySpan<int> probeYs = [(int)(NPC.Center.Y / 16f), (int)((NPC.Bottom.Y - 12f) / 16f)];
+		foreach (int frontY in probeYs)
 		{
-			return;
+			if (!WorldGen.InWorld(frontX, frontY, 2))
+			{
+				continue;
+			}
+
+			Tile tile = Main.tile[frontX, frontY];
+			if (!tile.HasUnactuatedTile)
+			{
+				continue;
+			}
+
+			if (tile.TileType == TileID.ClosedDoor && WorldGen.OpenDoor(frontX, frontY, moveDirection))
+			{
+				if (Main.netMode == NetmodeID.Server)
+				{
+					NetMessage.SendTileSquare(-1, frontX - 1, frontY - 2, 3, 5);
+				}
+
+				return true;
+			}
+
+			if (tile.TileType == TileID.TallGateClosed && WorldGen.ShiftTallGate(frontX, frontY, closing: false))
+			{
+				if (Main.netMode == NetmodeID.Server)
+				{
+					NetMessage.SendTileSquare(-1, frontX, frontY - 3, 1, 6);
+				}
+
+				return true;
+			}
 		}
 
-		Tile tile = Main.tile[frontX, frontY];
-		if (!tile.HasUnactuatedTile)
-		{
-			return;
-		}
-
-		if (tile.TileType == TileID.ClosedDoor && WorldGen.OpenDoor(frontX, frontY, moveDirection)
-			&& Main.netMode == NetmodeID.Server)
-		{
-			NetMessage.SendTileSquare(-1, frontX - 1, frontY - 2, 3, 5);
-		}
-		else if (tile.TileType == TileID.TallGateClosed && WorldGen.ShiftTallGate(frontX, frontY, closing: false)
-			&& Main.netMode == NetmodeID.Server)
-		{
-			NetMessage.SendTileSquare(-1, frontX, frontY - 3, 1, 6);
-		}
+		return false;
 	}
 
 	private void Patrol()
@@ -1319,6 +1368,12 @@ public sealed class VillageResident : ModNPC
 		}
 		else if (NPC.collideX)
 		{
+			if (Main.netMode != NetmodeID.MultiplayerClient && TryOpenBlockingDoor((int)direction))
+			{
+				lastPatrolTurnX = float.NaN;
+				return;
+			}
+
 			if (!float.IsNaN(lastPatrolTurnX) && Math.Abs(NPC.Center.X - lastPatrolTurnX) < 2f)
 			{
 				patrolPauseTicks = 45;

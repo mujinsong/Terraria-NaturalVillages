@@ -720,6 +720,10 @@ public sealed class VillageSystem : ModSystem
 				{
 					data["RespawnDay"] = household.RespawnDay;
 				}
+				if (household.AllowCompactClear)
+				{
+					data["CompactClear"] = true;
+				}
 				if (household.WorkTarget is Vector2 target)
 				{
 					data["WorkX"] = target.X;
@@ -987,8 +991,7 @@ public sealed class VillageSystem : ModSystem
 			float marchX = data.GetFloat("MarchX");
 			float marchY = data.GetFloat("MarchY");
 			double delay = data.GetDouble("TimeRemaining");
-			bool needsConnectorCheck = stage == HouseStage.Complete && !revoked
-				&& (biome == VillageBiome.Ocean || underground);
+			bool needsConnectorCheck = stage == HouseStage.Complete && !revoked;
 			Household household = new(householdId, origin, primaryBiome, accentBiome, visualSeed)
 			{
 				ResidentStyle = residentStyle,
@@ -996,6 +999,7 @@ public sealed class VillageSystem : ModSystem
 				Occupied = occupied,
 				Revoked = revoked,
 				ConnectorBuilt = data.ContainsKey("ConnectorBuilt") ? data.GetBool("ConnectorBuilt") : (stage == HouseStage.Complete && !needsConnectorCheck),
+				AllowCompactClear = data.GetBool("CompactClear"),
 				TimeRemaining = double.IsFinite(delay) ? Math.Max(0, delay) : 0,
 				RespawnTicks = Math.Max(0, data.GetInt("RespawnTicks")),
 				RespawnDay = data.ContainsKey("RespawnDay") ? data.GetInt("RespawnDay") : -1,
@@ -2318,11 +2322,16 @@ public sealed class VillageSystem : ModSystem
 				if (FindLivingVillageContaining(migrant.TilePosition) is null)
 				{
 					VillageBiome localBiome = VillageBiomeCatalog.DetectBiomeAt(migrant.TilePosition.X, migrant.TilePosition.Y);
-					Point? site = ForestHouse.FindNewSiteForBiome([migrant.TilePosition], localBiome, CanReserve, GenVars.structures, GetRuinedHouses());
+					Point? site = ForestHouse.FindNewSiteForBiomeWithPreparation([migrant.TilePosition], localBiome,
+						CanReserve, GenVars.structures, GetRuinedHouses(), out bool compactClear);
 					if (site is Point origin && !IsInsideAnyLivingVillageTerritory(origin))
 					{
 						int newId = nextVillageId++;
-						FoundVillage(newId, localBiome, origin, GenVars.structures);
+						if (FoundVillage(newId, localBiome, origin, GenVars.structures) && FindVillage(newId) is Village founded
+							&& founded.Households.Count > 0)
+						{
+							founded.Households[0].AllowCompactClear = compactClear;
+						}
 						DeactivateWildNpc(migrant, npc);
 						wildMigrants.RemoveAt(i);
 						continue;
@@ -2405,7 +2414,7 @@ public sealed class VillageSystem : ModSystem
 
 				int hx = h.Origin.X + ForestHouse.Width / 2 - tile.X;
 				int hy = h.Origin.Y + ForestHouse.Height / 2 - tile.Y;
-				if (!inTerritory && (Math.Abs(hx) > 140 || Math.Abs(hy) > 64))
+				if (!inTerritory && (Math.Abs(hx) > 180 || Math.Abs(hy) > 80))
 				{
 					continue;
 				}
@@ -2472,9 +2481,11 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		List<RuinedHouse> ruinedHouses = GetRuinedHouses();
-		if (ForestHouse.FindNewSiteForBiome(anchors, village.Biome, CanReserve, GenVars.structures, ruinedHouses) is Point origin)
+		if (ForestHouse.FindNewSiteForBiomeWithPreparation(anchors, village.Biome, CanReserve, GenVars.structures,
+			ruinedHouses, out bool compactClear) is Point origin)
 		{
-			ReserveHouseholdForVillage(village, origin, migrant.VisualSeed);
+			Household household = ReserveHouseholdForVillage(village, origin, migrant.VisualSeed);
+			household.AllowCompactClear = compactClear;
 			Mod.Logger.Info($"Wild resident enrolled in village {village.Id} ({village.Biome}) at ({origin.X}, {origin.Y}).");
 			return true;
 		}
@@ -2841,9 +2852,11 @@ public sealed class VillageSystem : ModSystem
 				continue;
 			}
 
-			if (ForestHouse.FindNewSiteForBiome(anchors, village.Biome, CanReserve, GenVars.structures, ruinedHouses) is Point origin)
+			if (ForestHouse.FindNewSiteForBiomeWithPreparation(anchors, village.Biome, CanReserve, GenVars.structures,
+				ruinedHouses, out bool compactClear) is Point origin)
 			{
-				ReserveHouseholdForVillage(village, origin, (byte)Main.rand.Next(256));
+				Household household = ReserveHouseholdForVillage(village, origin, (byte)Main.rand.Next(256));
+				household.AllowCompactClear = compactClear;
 				Mod.Logger.Info($"Village {village.Id} ({village.Biome}) reserved a new home at ({origin.X}, {origin.Y}).");
 				return;
 			}
@@ -2918,7 +2931,7 @@ public sealed class VillageSystem : ModSystem
 		Point origin = household.Origin;
 		HouseBlueprint blueprint = new(household.PrimaryBiome, household.AccentBiome);
 		List<RuinedHouse> ruinedHouses = GetRuinedHouses();
-		if (!ForestHouse.CanAdvanceBlueprint(origin, household.Stage, blueprint, ruinedHouses))
+		if (!ForestHouse.CanAdvanceBlueprintCompact(origin, household.Stage, blueprint, ruinedHouses, household.AllowCompactClear))
 		{
 			if (household.Stage == HouseStage.Frame)
 			{
@@ -2937,9 +2950,11 @@ public sealed class VillageSystem : ModSystem
 					}
 
 					if (otherAnchors.Count > 0
-						&& ForestHouse.FindNewSiteForBiome(otherAnchors, village.Biome, CanReserve, GenVars.structures, ruinedHouses) is Point altOrigin)
+						&& ForestHouse.FindNewSiteForBiomeWithPreparation(otherAnchors, village.Biome, CanReserve,
+							GenVars.structures, ruinedHouses, out bool altCompactClear) is Point altOrigin)
 					{
 						household.Origin = altOrigin;
+						household.AllowCompactClear = altCompactClear;
 						household.AccentBiome = VillageBiomeCatalog.DetectPlotAccentBiome(altOrigin, village.Biome);
 						Rectangle altPlot = ForestHouse.PlotBounds(altOrigin);
 						plots.Add(altPlot);
@@ -2952,10 +2967,10 @@ public sealed class VillageSystem : ModSystem
 			return;
 		}
 
-		bool completed = ForestHouse.BuildBlueprintStage(origin, household.Stage, blueprint, ruinedHouses);
+		bool completed = ForestHouse.BuildBlueprintStageCompact(origin, household.Stage, blueprint, ruinedHouses, household.AllowCompactClear);
 		if (Main.netMode == NetmodeID.Server)
 		{
-			NetMessage.SendTileSquare(-1, origin.X, origin.Y, ForestHouse.Width, ForestHouse.Height + ForestHouse.FoundationDepth);
+			NetMessage.SendTileSquare(-1, origin.X - 2, origin.Y - 2, ForestHouse.Width + 4, ForestHouse.Height + ForestHouse.FoundationDepth + 4);
 		}
 
 		if (!completed)
@@ -2975,13 +2990,6 @@ public sealed class VillageSystem : ModSystem
 
 	private static void TryConnectHousehold(Village village, Household newest)
 	{
-		if (village.Biome != VillageBiome.Ocean && !village.Underground)
-		{
-			newest.ConnectorBuilt = true;
-			newest.ConnectorRetryTicks = 0;
-			return;
-		}
-
 		var candidates = new List<(Household House, int DistSq)>();
 		foreach (Household other in village.Households)
 		{
@@ -2992,6 +3000,11 @@ public sealed class VillageSystem : ModSystem
 
 			int dx = other.Origin.X - newest.Origin.X;
 			int dy = other.Origin.Y - newest.Origin.Y;
+			if (Math.Abs(dx) > 72 || Math.Abs(dy) > 38)
+			{
+				continue;
+			}
+
 			candidates.Add((other, dx * dx + dy * dy));
 		}
 
@@ -3003,14 +3016,42 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		candidates.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
+		bool connectedLeft = false;
+		bool connectedRight = false;
+		bool connectedAny = false;
 		for (int i = 0; i < candidates.Count; i++)
 		{
-			if (VillageFortification.TryConnectHouses(village.Biome, candidates[i].House.Origin, newest.Origin))
+			Household partner = candidates[i].House;
+			bool onLeft = partner.Origin.X < newest.Origin.X;
+			if (connectedAny && ((onLeft && connectedLeft) || (!onLeft && connectedRight)))
 			{
-				newest.ConnectorBuilt = true;
-				newest.ConnectorRetryTicks = 0;
-				return;
+				continue;
 			}
+
+			if (VillageFortification.TryConnectHouses(village.Biome, partner.Origin, newest.Origin))
+			{
+				connectedAny = true;
+				if (onLeft)
+				{
+					connectedLeft = true;
+				}
+				else
+				{
+					connectedRight = true;
+				}
+
+				if (connectedLeft && connectedRight)
+				{
+					break;
+				}
+			}
+		}
+
+		if (connectedAny)
+		{
+			newest.ConnectorBuilt = true;
+			newest.ConnectorRetryTicks = 0;
+			return;
 		}
 
 		newest.ConnectorBuilt = false;
@@ -3368,10 +3409,17 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		Point origin = household.Origin;
-		Tile doorTile = Main.tile[origin.X, origin.Y + 4];
-		bool hasDoorway = doorTile.HasUnactuatedTile && doorTile.TileType is TileID.ClosedDoor or TileID.OpenDoor;
-		if (!IsHomeUsable(origin) || !hasDoorway
-			|| FindWorkPosition(origin, origin.X - ForestHouse.WorkAreaWidth, origin.X - 1, outwardDirection: -1) is not Vector2 startBottom)
+		Tile leftDoor = Main.tile[origin.X + ForestHouse.LeftDoorX, origin.Y + ForestHouse.DoorTop];
+		Tile rightDoor = Main.tile[origin.X + ForestHouse.RightDoorX, origin.Y + ForestHouse.DoorTop];
+		bool hasLeftDoor = leftDoor.HasUnactuatedTile && leftDoor.TileType is TileID.ClosedDoor or TileID.OpenDoor;
+		bool hasRightDoor = rightDoor.HasUnactuatedTile && rightDoor.TileType is TileID.ClosedDoor or TileID.OpenDoor;
+		Vector2? leftStart = hasLeftDoor
+			? FindWorkPosition(origin, origin.X - ForestHouse.WorkAreaWidth, origin.X - 1, outwardDirection: -1)
+			: null;
+		Vector2? rightStart = hasRightDoor
+			? FindWorkPosition(origin, origin.X + ForestHouse.Width, origin.X + ForestHouse.Width + ForestHouse.WorkAreaWidth - 1, outwardDirection: 1)
+			: null;
+		if (!IsHomeUsable(origin) || (leftStart is null && rightStart is null))
 		{
 			household.WorkRetryTicks = (int)RetryDelay;
 			return;
@@ -3380,9 +3428,27 @@ public sealed class VillageSystem : ModSystem
 		Rectangle territoryTiles = village.Territory;
 		Rectangle territoryPixels = new(territoryTiles.X * 16, territoryTiles.Y * 16,
 			territoryTiles.Width * 16, territoryTiles.Height * 16);
-		int preferredDir = startBottom.X - territoryPixels.Left <= territoryPixels.Right - startBottom.X ? -1 : 1;
-		Vector2? externalPoint = VillageResident.TryPlanExternalHuntRoute(startBottom, territoryPixels, preferredDir, out _)
-			?? VillageResident.TryPlanExternalHuntRoute(startBottom, territoryPixels, -preferredDir, out _);
+		Vector2? externalPoint;
+		if (leftStart is Vector2 ls && rightStart is Vector2 rs)
+		{
+			bool preferLeft = ls.X - territoryPixels.Left <= territoryPixels.Right - rs.X;
+			externalPoint = preferLeft
+				? VillageResident.TryPlanExternalHuntRoute(ls, territoryPixels, -1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(rs, territoryPixels, 1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(ls, territoryPixels, 1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(rs, territoryPixels, -1, out _)
+				: VillageResident.TryPlanExternalHuntRoute(rs, territoryPixels, 1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(ls, territoryPixels, -1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(rs, territoryPixels, -1, out _)
+					?? VillageResident.TryPlanExternalHuntRoute(ls, territoryPixels, 1, out _);
+		}
+		else
+		{
+			Vector2 startBottom = leftStart ?? rightStart!.Value;
+			int preferredDir = startBottom.X - territoryPixels.Left <= territoryPixels.Right - startBottom.X ? -1 : 1;
+			externalPoint = VillageResident.TryPlanExternalHuntRoute(startBottom, territoryPixels, preferredDir, out _)
+				?? VillageResident.TryPlanExternalHuntRoute(startBottom, territoryPixels, -preferredDir, out _);
+		}
 		if (externalPoint is Vector2 huntPos)
 		{
 			VillageBiome actualBiome = VillageBiomeCatalog.DetectBiomeAt((int)(huntPos.X / 16f), (int)(huntPos.Y / 16f));
@@ -4111,12 +4177,15 @@ public sealed class VillageSystem : ModSystem
 		int workRight = origin.X - 1;
 		bool rightExit = false;
 		Vector2? destination;
+		bool leftBlocked = IsDoorwayBlocked(origin, ForestHouse.LeftDoorX);
+		bool rightBlocked = IsDoorwayBlocked(origin, ForestHouse.RightDoorX);
 		if (housed)
 		{
 			destination = home;
 		}
 		else if (household.Role == ResidentRole.Rancher && work is Vector2 ranchTarget
 			&& ranchTarget.X >= (origin.X + ForestHouse.Width) * 16
+			&& !rightBlocked
 			&& FindWorkPosition(origin, origin.X + ForestHouse.Width, origin.X + ForestHouse.Width + 2, outwardDirection: 1) is Vector2 rightWork)
 		{
 			workLeft = origin.X + ForestHouse.Width;
@@ -4126,7 +4195,17 @@ public sealed class VillageSystem : ModSystem
 		}
 		else
 		{
-			destination = FindWorkPosition(origin, origin.X - ForestHouse.WorkAreaWidth, workRight, outwardDirection: -1);
+			destination = !leftBlocked
+				? FindWorkPosition(origin, origin.X - ForestHouse.WorkAreaWidth, workRight, outwardDirection: -1)
+				: null;
+			if (destination is null && !rightBlocked
+				&& FindWorkPosition(origin, origin.X + ForestHouse.Width, origin.X + ForestHouse.Width + ForestHouse.WorkAreaWidth - 1, outwardDirection: 1) is Vector2 altRight)
+			{
+				workLeft = origin.X + ForestHouse.Width;
+				workRight = origin.X + ForestHouse.Width + ForestHouse.WorkAreaWidth - 1;
+				rightExit = true;
+				destination = altRight;
+			}
 		}
 
 		Rectangle tiles = village.Territory;
@@ -4171,8 +4250,8 @@ public sealed class VillageSystem : ModSystem
 		}
 
 		int homeState = housed ? 1 : 0;
-		float patrolLeft = workLeft * 16 + 8;
-		float patrolRight = workRight * 16 + 8;
+		float patrolLeft = housed ? (origin.X + 2) * 16 + 8 : workLeft * 16 + 8;
+		float patrolRight = housed ? (origin.X + ForestHouse.Width - 3) * 16 + 8 : workRight * 16 + 8;
 		if (!housed && (position.X < patrolLeft || position.X > patrolRight))
 		{
 			patrolLeft = position.X - 8f;
@@ -4197,8 +4276,8 @@ public sealed class VillageSystem : ModSystem
 		{
 			Rectangle housePixels = new(origin.X * 16, origin.Y * 16, ForestHouse.Width * 16, ForestHouse.Height * 16);
 			bool outsideHouse = housed && !housePixels.Contains((int)resident.Center.X, (int)resident.Center.Y);
-			bool blockedByOwnHouse = !housed && !marchingSoldier && (rightExit
-				? resident.Center.X < (origin.X + ForestHouse.Width) * 16
+			bool blockedByOwnHouse = !housed && !marchingSoldier && household.Role != ResidentRole.Hunter && (rightExit
+				? resident.Center.X < origin.X * 16
 				: household.Role == ResidentRole.Rancher && resident.Center.X >= (origin.X + ForestHouse.Width) * 16);
 			bool nightReset = household.PendingNightReturn && housed;
 			household.PendingNightReturn = false;
@@ -4242,6 +4321,21 @@ public sealed class VillageSystem : ModSystem
 		household.Actor!.SetIdentity(village.Id, household.Id, household.ResidentStyle, household.VisualSeed, village.IsTown);
 		household.Actor!.SetMarchTarget(activeMarchTarget);
 		household.Actor!.SetWork(household.Role, activeWork, pixels);
+	}
+
+	private static bool IsDoorwayBlocked(Point origin, int localX)
+	{
+		int wx = origin.X + localX;
+		for (int dy = 0; dy < 3; dy++)
+		{
+			Tile t = Main.tile[wx, origin.Y + ForestHouse.DoorTop + dy];
+			if (t.HasUnactuatedTile && t.TileType != TileID.ClosedDoor && WorldGen.SolidOrSlopedTile(t))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static bool HasNightThreatInTerritory(Village village)
@@ -4547,6 +4641,7 @@ public sealed class VillageSystem : ModSystem
 		internal bool Occupied;
 		internal bool Revoked;
 		internal bool ConnectorBuilt;
+		internal bool AllowCompactClear;
 		internal int ConnectorRetryTicks;
 		internal double TimeRemaining = FirstStageDelay;
 		internal int RespawnTicks;

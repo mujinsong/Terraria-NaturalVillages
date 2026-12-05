@@ -18,14 +18,27 @@ internal static class VillageFortification
 			return false;
 		}
 
-		if (biome == VillageBiome.Ocean)
+		Point leftHouse = originA.X <= originB.X ? originA : originB;
+		Point rightHouse = originA.X <= originB.X ? originB : originA;
+		int leftFloor = leftHouse.Y + ForestHouse.Height - 1;
+		int rightFloor = rightHouse.Y + ForestHouse.Height - 1;
+		int verticalDiff = Math.Abs(rightFloor - leftFloor);
+		if (biome == VillageBiome.Ocean && verticalDiff <= 1 && TryBuildOceanPier(originA, originB))
 		{
-			return TryBuildOceanPier(originA, originB);
+			return true;
 		}
 
-		if (VillageBiomeCatalog.IsUndergroundLayer(biome))
+		int startX = leftHouse.X + ForestHouse.Width;
+		int endX = rightHouse.X - 1;
+		int span = endX - startX + 1;
+		if (span >= 1 && span <= 56 && verticalDiff <= span && TryBuildSpanConnector(biome, startX, endX, leftFloor, rightFloor))
 		{
-			return TryBuildUndergroundConnector(biome, originA, originB);
+			return true;
+		}
+
+		if (verticalDiff >= 1 && verticalDiff <= 36 && Math.Abs(rightHouse.X - leftHouse.X) <= 56)
+		{
+			return TryBuildSwitchbackConnector(biome, leftHouse, rightHouse);
 		}
 
 		return false;
@@ -43,7 +56,14 @@ internal static class VillageFortification
 			return false;
 		}
 
-		int deckY = Math.Min(leftHouse.Y + ForestHouse.Height - 1, rightHouse.Y + ForestHouse.Height - 1);
+		int leftFloor = leftHouse.Y + ForestHouse.Height - 1;
+		int rightFloor = rightHouse.Y + ForestHouse.Height - 1;
+		if (Math.Abs(rightFloor - leftFloor) > 1)
+		{
+			return false;
+		}
+
+		int deckY = Math.Min(leftFloor, rightFloor);
 		Rectangle deckArea = new(startX, deckY - 3, span, 5);
 		if (!WorldGen.InWorld(deckArea.Left, deckArea.Top, 8) || !WorldGen.InWorld(deckArea.Right, deckArea.Bottom, 8))
 		{
@@ -136,23 +156,20 @@ internal static class VillageFortification
 		return true;
 	}
 
-	private static bool TryBuildUndergroundConnector(VillageBiome biome, Point originA, Point originB)
+	private static bool TryBuildSpanConnector(VillageBiome biome, int startX, int endX, int leftFloor, int rightFloor)
 	{
-		Point leftHouse = originA.X <= originB.X ? originA : originB;
-		Point rightHouse = originA.X <= originB.X ? originB : originA;
-		int startX = leftHouse.X + ForestHouse.Width;
-		int endX = rightHouse.X - 1;
 		int span = endX - startX + 1;
-		int leftFloor = leftHouse.Y + ForestHouse.Height - 1;
-		int rightFloor = rightHouse.Y + ForestHouse.Height - 1;
-		if (span < 1 || span > 26 || Math.Abs(rightFloor - leftFloor) > 12)
+		int verticalDiff = Math.Abs(rightFloor - leftFloor);
+		if (span < 1 || span > 56 || verticalDiff > span)
 		{
 			return false;
 		}
 
+		bool undergroundOnly = VillageBiomeCatalog.IsUndergroundLayer(biome);
+		VillageBiomeSpec spec = VillageBiomeCatalog.Get(biome);
 		ReadOnlySpan<int> shifts = [0, -2, 2, -4, 4];
 		int[] pathY = new int[span];
-		if (IsUndergroundConnectorAlreadyPassable(startX, leftFloor, rightFloor, shifts, pathY))
+		if (IsSpanConnectorAlreadyPassable(startX, leftFloor, rightFloor, shifts, pathY))
 		{
 			return true;
 		}
@@ -165,7 +182,7 @@ internal static class VillageFortification
 				continue;
 			}
 
-			if (CanBuildConnectorProfile(startX, pathY))
+			if (CanBuildConnectorProfile(startX, leftFloor, pathY, undergroundOnly))
 			{
 				foundValidPath = true;
 				break;
@@ -185,28 +202,69 @@ internal static class VillageFortification
 			for (int i = 0; i < span; i++)
 			{
 				int x = startX + i;
-				int currentY = pathY[i];
-				minY = Math.Min(minY, currentY - 3);
-				maxY = Math.Max(maxY, currentY);
+				int prevY = i == 0 ? leftFloor : pathY[i - 1];
+				int curY = pathY[i];
+				int tileY = Math.Min(prevY, curY);
+				bool isStep = curY != prevY;
+				minY = Math.Min(minY, tileY - 3);
+				maxY = Math.Max(maxY, tileY + 8);
 
-				// Carve only validated natural cave rock/dirt/mud along the 3-tile tall tunnel.
 				for (int dy = 1; dy <= 3; dy++)
 				{
-					int wy = currentY - dy;
+					int wy = tileY - dy;
 					Tile blocker = Main.tile[x, wy];
-					if (blocker.HasTile && IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3))
+					if (blocker.HasTile && (Main.tileCut[blocker.TileType]
+						|| IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3, allowSurfaceAirWall: !undergroundOnly)))
 					{
 						WorldGen.KillTile(x, wy, noItem: true);
 						changed = true;
 					}
 				}
 
-				// Place platform bridge where there is open air below the walkway.
-				Tile floor = Main.tile[x, currentY];
-				if (!floor.HasTile)
+				Tile floor = Main.tile[x, tileY];
+				if (isStep && floor.HasTile && !TileID.Sets.Platforms[floor.TileType]
+					&& IsSafeCarvableNaturalTile(x, tileY, floor, checkCeilingAbove: false, allowSurfaceAirWall: !undergroundOnly))
 				{
-					WorldGen.PlaceTile(x, currentY, TileID.Platforms, mute: true);
+					WorldGen.KillTile(x, tileY, noItem: true);
 					changed = true;
+				}
+
+				if (!Main.tile[x, tileY].HasTile)
+				{
+					WorldGen.PlaceTile(x, tileY, TileID.Platforms, mute: true);
+					if (Main.tile[x, tileY].HasTile)
+					{
+						VillageOreHistory.RecordVillageTile(x, tileY);
+						changed = true;
+					}
+				}
+
+				if (isStep && Main.tile[x, tileY].HasTile && TileID.Sets.Platforms[Main.tile[x, tileY].TileType])
+				{
+					SlopeType slope = curY < prevY ? SlopeType.SlopeDownRight : SlopeType.SlopeDownLeft;
+					WorldGen.SlopeTile(x, tileY, (int)slope);
+					WorldGen.SquareTileFrame(x, tileY, resetFrame: true);
+					changed = true;
+				}
+
+				if (!undergroundOnly)
+				{
+					Tile rail = Main.tile[x, tileY - 1];
+					if (!rail.HasTile && rail.WallType == WallID.None && IsSafeAir(rail) && IsUnmarked(rail)
+						&& !VillageOreHistory.IsPlayerModifiedTileOrWall(x, tileY - 1))
+					{
+						PlaceSafeWall(x, tileY - 1, spec.FenceWall);
+						changed = true;
+					}
+
+					if (i % 6 == 3 && curY == prevY)
+					{
+						changed |= PlaceBridgeSupportPost(x, tileY + 1, spec.FrameTile);
+					}
+					if (span >= 4 && i % 8 == 4)
+					{
+						changed |= TryPlaceConnectorTorch(x, tileY - 1);
+					}
 				}
 			}
 		}
@@ -217,6 +275,310 @@ internal static class VillageFortification
 		}
 
 		return true;
+	}
+
+	private static bool TryBuildSwitchbackConnector(VillageBiome biome, Point leftHouse, Point rightHouse)
+	{
+		bool undergroundOnly = VillageBiomeCatalog.IsUndergroundLayer(biome);
+		VillageBiomeSpec spec = VillageBiomeCatalog.Get(biome);
+		int leftFloor = leftHouse.Y + ForestHouse.Height - 1;
+		int rightFloor = rightHouse.Y + ForestHouse.Height - 1;
+		int highY = Math.Min(leftFloor, rightFloor);
+		int lowY = Math.Max(leftFloor, rightFloor);
+		Point highHouse = leftFloor <= rightFloor ? leftHouse : rightHouse;
+		Point lowHouse = leftFloor <= rightFloor ? rightHouse : leftHouse;
+		int startX = leftHouse.X + ForestHouse.Width;
+		int endX = rightHouse.X - 1;
+		int span = endX - startX + 1;
+
+		if (span >= 5 && span <= 56)
+		{
+			int shaftWidth = Math.Min(span, 6);
+			int shaftStart = startX + (span - shaftWidth) / 2;
+			int shaftEnd = shaftStart + shaftWidth - 1;
+			bool highOnLeft = leftFloor <= rightFloor;
+			int topBridgeStart = highOnLeft ? startX : shaftEnd + 1;
+			int topBridgeEnd = highOnLeft ? shaftStart - 1 : endX;
+			int bottomBridgeStart = highOnLeft ? shaftStart : startX;
+			int bottomBridgeEnd = highOnLeft ? endX : shaftEnd;
+			if (TryBuildSwitchbackShaft(spec, undergroundOnly, shaftStart, shaftEnd, highY, lowY,
+				startFromLeft: highOnLeft, topBridgeStart, topBridgeEnd, bottomBridgeStart, bottomBridgeEnd,
+				leftHouse, rightHouse, checkAvoidHouses: false))
+			{
+				return true;
+			}
+		}
+
+		// Fallback exterior stairwell outside left doors when houses overlap horizontally or sit within < 5 tiles.
+		int minHouseX = Math.Min(leftHouse.X, rightHouse.X);
+		int leftShaftEnd = minHouseX - 1;
+		int leftShaftStart = leftShaftEnd - 4;
+		if (TryBuildSwitchbackShaft(spec, undergroundOnly, leftShaftStart, leftShaftEnd, highY, lowY,
+			startFromLeft: false, leftShaftStart, highHouse.X - 1, leftShaftStart, lowHouse.X - 1,
+			leftHouse, rightHouse, checkAvoidHouses: true))
+		{
+			return true;
+		}
+
+		// Mirror exterior stairwell outside right doors.
+		int maxHouseRight = Math.Max(leftHouse.X + ForestHouse.Width - 1, rightHouse.X + ForestHouse.Width - 1);
+		int rightShaftStart = maxHouseRight + 1;
+		int rightShaftEnd = rightShaftStart + 4;
+		return TryBuildSwitchbackShaft(spec, undergroundOnly, rightShaftStart, rightShaftEnd, highY, lowY,
+			startFromLeft: true, highHouse.X + ForestHouse.Width, rightShaftEnd, lowHouse.X + ForestHouse.Width, rightShaftEnd,
+			leftHouse, rightHouse, checkAvoidHouses: true);
+	}
+
+	private readonly record struct StairCell(int X, int Y, SlopeType Slope, bool IsLanding);
+
+	private static bool TryBuildSwitchbackShaft(
+		VillageBiomeSpec spec,
+		bool undergroundOnly,
+		int shaftStart,
+		int shaftEnd,
+		int highY,
+		int lowY,
+		bool startFromLeft,
+		int topBridgeStart,
+		int topBridgeEnd,
+		int bottomBridgeStart,
+		int bottomBridgeEnd,
+		Point leftHouse,
+		Point rightHouse,
+		bool checkAvoidHouses)
+	{
+		int shaftWidth = shaftEnd - shaftStart + 1;
+		if (shaftWidth < 5 || lowY <= highY)
+		{
+			return false;
+		}
+
+		var cells = new List<StairCell>();
+		bool goingRight = startFromLeft;
+		int y = highY;
+		int flightsWidth = shaftWidth - 2;
+		int stepPerFlight = Math.Clamp(flightsWidth, 3, 4);
+		while (y < lowY)
+		{
+			int drop = Math.Min(stepPerFlight, lowY - y);
+			int turnX = goingRight ? shaftStart : shaftEnd;
+			cells.Add(new StairCell(turnX, y, SlopeType.Solid, IsLanding: true));
+
+			for (int step = 0; step < drop; step++)
+			{
+				int sx = goingRight ? shaftStart + 1 + step : shaftEnd - 1 - step;
+				int sy = y + step;
+				SlopeType slope = goingRight ? SlopeType.SlopeDownLeft : SlopeType.SlopeDownRight;
+				cells.Add(new StairCell(sx, sy, slope, IsLanding: false));
+			}
+
+			y += drop;
+			int arriveX = goingRight ? shaftStart + drop + 1 : shaftEnd - drop - 1;
+			arriveX = Math.Clamp(arriveX, shaftStart, shaftEnd);
+			if (goingRight)
+			{
+				for (int fillX = arriveX; fillX <= shaftEnd; fillX++)
+				{
+					cells.Add(new StairCell(fillX, y, SlopeType.Solid, IsLanding: true));
+				}
+			}
+			else
+			{
+				for (int fillX = shaftStart; fillX <= arriveX; fillX++)
+				{
+					cells.Add(new StairCell(fillX, y, SlopeType.Solid, IsLanding: true));
+				}
+			}
+
+			goingRight = !goingRight;
+		}
+
+		for (int bx = topBridgeStart; bx <= topBridgeEnd; bx++)
+		{
+			cells.Add(new StairCell(bx, highY, SlopeType.Solid, IsLanding: true));
+		}
+
+		for (int bx = bottomBridgeStart; bx <= bottomBridgeEnd; bx++)
+		{
+			cells.Add(new StairCell(bx, lowY, SlopeType.Solid, IsLanding: true));
+		}
+
+		Rectangle leftHouseRect = new(leftHouse.X, leftHouse.Y, ForestHouse.Width, ForestHouse.Height);
+		Rectangle rightHouseRect = new(rightHouse.X, rightHouse.Y, ForestHouse.Width, ForestHouse.Height);
+
+		// Verify every stair/landing cell is safe to carve & place without colliding with protected structures or houses.
+		int minX = int.MaxValue;
+		int maxX = int.MinValue;
+		int minY = highY - 3;
+		int maxY = lowY;
+		foreach (StairCell cell in cells)
+		{
+			minX = Math.Min(minX, cell.X);
+			maxX = Math.Max(maxX, cell.X);
+			if (!WorldGen.InWorld(cell.X, cell.Y - 4, 8) || !WorldGen.InWorld(cell.X, cell.Y + 2, 8))
+			{
+				return false;
+			}
+
+			if (checkAvoidHouses)
+			{
+				Rectangle colRect = new(cell.X, cell.Y - 3, 1, 4);
+				if (colRect.Intersects(leftHouseRect) || colRect.Intersects(rightHouseRect))
+				{
+					return false;
+				}
+			}
+
+			Rectangle stepRect = new(cell.X, cell.Y - 3, 1, 4);
+			if (VillageBiomeCatalog.IsProtectedStructureNear(stepRect)
+				|| !VillageSystem.CanPlaceInStructures(GenVars.structures, stepRect, padding: 2)
+				|| HasPlayerIn(stepRect))
+			{
+				return false;
+			}
+
+			Tile floor = Main.tile[cell.X, cell.Y];
+			if (!IsSafeConnectorSpace(cell.X, cell.Y, floor, allowSurfaceAirWall: !undergroundOnly))
+			{
+				return false;
+			}
+
+			if (floor.HasTile && !WorldGen.SolidOrSlopedTile(floor) && !TileID.Sets.Platforms[floor.TileType]
+				&& !IsSafeCarvableNaturalTile(cell.X, cell.Y, floor, checkCeilingAbove: false, allowSurfaceAirWall: !undergroundOnly))
+			{
+				return false;
+			}
+
+			for (int dy = 1; dy <= 3; dy++)
+			{
+				int wy = cell.Y - dy;
+				Tile blocker = Main.tile[cell.X, wy];
+				if (!IsSafeConnectorSpace(cell.X, cell.Y - dy, blocker, allowSurfaceAirWall: !undergroundOnly))
+				{
+					return false;
+				}
+
+				if (blocker.HasTile && !TileID.Sets.Platforms[blocker.TileType] && !Main.tileCut[blocker.TileType]
+					&& !IsSafeCarvableNaturalTile(cell.X, wy, blocker, dy == 3, allowSurfaceAirWall: !undergroundOnly))
+				{
+					return false;
+				}
+			}
+		}
+
+		bool changed = false;
+		using (VillageOreHistory.BeginVillagePlacement())
+		{
+			foreach (StairCell cell in cells)
+			{
+				for (int dy = 1; dy <= 3; dy++)
+				{
+					int wy = cell.Y - dy;
+					Tile blocker = Main.tile[cell.X, wy];
+					if (blocker.HasTile && !TileID.Sets.Platforms[blocker.TileType]
+						&& (Main.tileCut[blocker.TileType]
+							|| IsSafeCarvableNaturalTile(cell.X, wy, blocker, dy == 3, allowSurfaceAirWall: !undergroundOnly)))
+					{
+						WorldGen.KillTile(cell.X, wy, noItem: true);
+						changed = true;
+					}
+				}
+
+				Tile floor = Main.tile[cell.X, cell.Y];
+				if (cell.Slope != SlopeType.Solid && floor.HasTile && !TileID.Sets.Platforms[floor.TileType]
+					&& IsSafeCarvableNaturalTile(cell.X, cell.Y, floor, checkCeilingAbove: false, allowSurfaceAirWall: !undergroundOnly))
+				{
+					WorldGen.KillTile(cell.X, cell.Y, noItem: true);
+					changed = true;
+				}
+
+				if (!Main.tile[cell.X, cell.Y].HasTile)
+				{
+					WorldGen.PlaceTile(cell.X, cell.Y, TileID.Platforms, mute: true);
+					if (Main.tile[cell.X, cell.Y].HasTile)
+					{
+						VillageOreHistory.RecordVillageTile(cell.X, cell.Y);
+						changed = true;
+					}
+				}
+
+				if (cell.Slope != SlopeType.Solid && Main.tile[cell.X, cell.Y].HasTile
+					&& TileID.Sets.Platforms[Main.tile[cell.X, cell.Y].TileType])
+				{
+					WorldGen.SlopeTile(cell.X, cell.Y, (int)cell.Slope);
+					WorldGen.SquareTileFrame(cell.X, cell.Y, resetFrame: true);
+					changed = true;
+				}
+
+				if (!undergroundOnly && cell.IsLanding)
+				{
+					PlaceSafeWall(cell.X, cell.Y - 1, spec.FenceWall);
+				}
+
+				if (cell.IsLanding && cell.X == shaftStart && (cell.Y - highY) % 8 == 0)
+				{
+					changed |= TryPlaceConnectorTorch(cell.X, cell.Y - 1);
+				}
+			}
+
+			if (!undergroundOnly)
+			{
+				changed |= PlaceBridgeSupportPost(shaftStart, lowY + 1, spec.FrameTile);
+				changed |= PlaceBridgeSupportPost(shaftEnd, lowY + 1, spec.FrameTile);
+			}
+		}
+
+		if (changed && minX <= maxX)
+		{
+			SyncArea(new Rectangle(minX, minY - 1, maxX - minX + 1, maxY - minY + 11));
+		}
+
+		return true;
+	}
+
+	private static bool PlaceBridgeSupportPost(int x, int startY, ushort frameTile)
+	{
+		bool placed = false;
+		for (int y = startY; y < Math.Min(Main.maxTilesY - 10, startY + 8); y++)
+		{
+			Tile post = Main.tile[x, y];
+			if (post.HasTile
+				|| !IsSafeAir(post)
+				|| !IsUnmarked(post)
+				|| VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
+				|| !VillageSystem.CanPlaceInStructures(GenVars.structures, new Rectangle(x, y, 1, 1), padding: 0))
+			{
+				break;
+			}
+
+			PlaceSafeBlock(x, y, frameTile);
+			placed = true;
+		}
+
+		return placed;
+	}
+
+	private static bool TryPlaceConnectorTorch(int x, int y)
+	{
+		if (!WorldGen.InWorld(x, y, 4))
+		{
+			return false;
+		}
+
+		Tile spot = Main.tile[x, y];
+		if (spot.HasTile || !IsSafeAir(spot) || !IsUnmarked(spot) || VillageOreHistory.IsPlayerModifiedTileOrWall(x, y))
+		{
+			return false;
+		}
+
+		WorldGen.PlaceTile(x, y, TileID.Torches, mute: true);
+		if (Main.tile[x, y].HasTile)
+		{
+			VillageOreHistory.RecordVillageTile(x, y);
+			return true;
+		}
+
+		return false;
 	}
 
 	private static bool IsOceanPierAlreadyPassable(int startX, int endX, int deckY)
@@ -251,7 +613,7 @@ internal static class VillageFortification
 		return true;
 	}
 
-	private static bool IsUndergroundConnectorAlreadyPassable(int startX, int leftFloor, int rightFloor,
+	private static bool IsSpanConnectorAlreadyPassable(int startX, int leftFloor, int rightFloor,
 		ReadOnlySpan<int> shifts, int[] pathY)
 	{
 		foreach (int shift in shifts)
@@ -264,7 +626,11 @@ internal static class VillageFortification
 			bool passable = true;
 			for (int i = 0; i < pathY.Length; i++)
 			{
-				if (!HasWalkablePassableColumn(startX + i, pathY[i]))
+				int prevY = i == 0 ? leftFloor : pathY[i - 1];
+				int curY = pathY[i];
+				int tileY = Math.Min(prevY, curY);
+				if (!HasWalkablePassableColumn(startX + i, curY)
+					&& !(tileY != curY && HasWalkablePassableColumn(startX + i, tileY)))
 				{
 					passable = false;
 					break;
@@ -315,22 +681,32 @@ internal static class VillageFortification
 
 		if (shift == 0)
 		{
+			int verticalDiff = Math.Abs(rightFloor - leftFloor);
+			bool keepEndLandings = span >= verticalDiff + 2;
 			int currentY = leftFloor;
 			for (int i = 0; i < span; i++)
 			{
-				if (currentY < rightFloor)
+				bool inLanding = keepEndLandings && (i == 0 || i == span - 1);
+				if (!inLanding)
 				{
-					currentY++;
+					if (currentY < rightFloor)
+					{
+						currentY++;
+					}
+					else if (currentY > rightFloor)
+					{
+						currentY--;
+					}
 				}
-				else if (currentY > rightFloor)
+				else if (i == span - 1)
 				{
-					currentY--;
+					currentY = rightFloor;
 				}
 
 				pathY[i] = currentY;
 			}
 
-			return Math.Abs(pathY[span - 1] - rightFloor) <= 2;
+			return Math.Abs(pathY[span - 1] - rightFloor) <= 1;
 		}
 
 		int midTarget = (leftFloor + rightFloor) / 2 + shift;
@@ -351,21 +727,24 @@ internal static class VillageFortification
 			pathY[i] = current;
 		}
 
-		return Math.Abs(pathY[span - 1] - rightFloor) <= 2;
+		return Math.Abs(pathY[span - 1] - rightFloor) <= 1;
 	}
 
-	private static bool CanBuildConnectorProfile(int startX, int[] pathY)
+	private static bool CanBuildConnectorProfile(int startX, int leftFloor, int[] pathY, bool undergroundOnly)
 	{
 		for (int i = 0; i < pathY.Length; i++)
 		{
 			int x = startX + i;
-			int walkY = pathY[i];
-			if (!WorldGen.InWorld(x, walkY - 4, 8) || !WorldGen.InWorld(x, walkY + 1, 8))
+			int prevY = i == 0 ? leftFloor : pathY[i - 1];
+			int curY = pathY[i];
+			int tileY = Math.Min(prevY, curY);
+			bool isStep = curY != prevY;
+			if (!WorldGen.InWorld(x, tileY - 4, 8) || !WorldGen.InWorld(x, tileY + 2, 8))
 			{
 				return false;
 			}
 
-			Rectangle stepRect = new(x, walkY - 3, 1, 4);
+			Rectangle stepRect = new(x, tileY - 3, 1, 4);
 			if (VillageBiomeCatalog.IsProtectedStructureNear(stepRect)
 				|| !VillageSystem.CanPlaceInStructures(GenVars.structures, stepRect, padding: 2)
 				|| HasPlayerIn(stepRect))
@@ -373,27 +752,30 @@ internal static class VillageFortification
 				return false;
 			}
 
-			Tile floor = Main.tile[x, walkY];
-			if (!IsSafeConnectorSpace(x, walkY, floor))
+			Tile floor = Main.tile[x, tileY];
+			if (!IsSafeConnectorSpace(x, tileY, floor, allowSurfaceAirWall: !undergroundOnly))
 			{
 				return false;
 			}
 
-			if (floor.HasTile && !WorldGen.SolidOrSlopedTile(floor) && !TileID.Sets.Platforms[floor.TileType])
+			if (floor.HasTile && !WorldGen.SolidOrSlopedTile(floor) && !TileID.Sets.Platforms[floor.TileType]
+				&& !(isStep && IsSafeCarvableNaturalTile(x, tileY, floor, checkCeilingAbove: false, allowSurfaceAirWall: !undergroundOnly)))
 			{
 				return false;
 			}
 
 			for (int dy = 1; dy <= 3; dy++)
 			{
-				int wy = walkY - dy;
+				int wy = tileY - dy;
 				Tile blocker = Main.tile[x, wy];
-				if (!IsSafeConnectorSpace(x, wy, blocker))
+				if (!IsSafeConnectorSpace(x, wy, blocker, allowSurfaceAirWall: !undergroundOnly))
 				{
 					return false;
 				}
 
-				if (blocker.HasTile && !IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3))
+				if (blocker.HasTile && !Main.tileCut[blocker.TileType]
+					&& !(blocker.TileType == TileID.Torches && !VillageOreHistory.HasPlayerTile(x, wy) && VillageOreHistory.IsConfirmedVillageTile(x, wy))
+					&& !IsSafeCarvableNaturalTile(x, wy, blocker, dy == 3, allowSurfaceAirWall: !undergroundOnly))
 				{
 					return false;
 				}
@@ -403,20 +785,20 @@ internal static class VillageFortification
 		return true;
 	}
 
-	private static bool IsSafeConnectorSpace(int x, int y, Tile tile) =>
+	private static bool IsSafeConnectorSpace(int x, int y, Tile tile, bool allowSurfaceAirWall) =>
 		IsSafeAir(tile)
 		&& IsUnmarked(tile)
-		&& VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType)
+		&& ((allowSurfaceAirWall && tile.WallType == WallID.None) || VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType))
 		&& !VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
 		&& (!tile.HasTile || (!TileID.Sets.BasicChest[tile.TileType] && Chest.FindChestByGuessing(x, y) < 0));
 
-	private static bool IsSafeCarvableNaturalTile(int x, int y, Tile tile, bool checkCeilingAbove)
+	internal static bool IsCarvableNaturalTile(int x, int y, Tile tile)
 	{
 		if (!tile.HasUnactuatedTile
 			|| !IsCarvableNaturalBlock(tile.TileType)
 			|| !IsUnmarked(tile)
 			|| !IsSafeAir(tile)
-			|| !VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType)
+			|| (tile.WallType != WallID.None && !VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType))
 			|| VillageOreHistory.IsPlayerModifiedTileOrWall(x, y)
 			|| VillageOreHistory.VillageTiles.Contains(new Point(x, y)))
 		{
@@ -429,8 +811,24 @@ internal static class VillageFortification
 			return false;
 		}
 
+		return true;
+	}
+
+	private static bool IsSafeCarvableNaturalTile(int x, int y, Tile tile, bool checkCeilingAbove, bool allowSurfaceAirWall = false)
+	{
+		if (!IsCarvableNaturalTile(x, y, tile))
+		{
+			return false;
+		}
+
+		if (!allowSurfaceAirWall && !VillageBiomeCatalog.IsNaturalUndergroundWall(tile.WallType))
+		{
+			return false;
+		}
+
 		if (checkCeilingAbove)
 		{
+			Tile above = Main.tile[x, y - 1];
 			if (above.LiquidAmount != 0 || (above.HasTile && TileID.Sets.Falling[above.TileType]))
 			{
 				return false;
@@ -748,7 +1146,8 @@ internal static class VillageFortification
 		&& !tile.IsWallInvisible && !tile.IsWallFullbright;
 
 	private static bool IsCarvableNaturalBlock(ushort type) =>
-		type is TileID.Dirt or TileID.Stone or TileID.Mud or TileID.ClayBlock or TileID.Silt or TileID.Slush
+		type is TileID.Dirt or TileID.Grass or TileID.CorruptGrass or TileID.CrimsonGrass or TileID.HallowedGrass
+			or TileID.Stone or TileID.Mud or TileID.ClayBlock or TileID.Silt or TileID.Slush
 			or TileID.SnowBlock or TileID.IceBlock or TileID.Sand or TileID.HardenedSand or TileID.Sandstone
 			or TileID.JungleGrass or TileID.MushroomGrass or TileID.Ash or TileID.AshGrass
 			or TileID.Ebonstone or TileID.Crimstone or TileID.Pearlstone

@@ -98,7 +98,11 @@ internal static class VillageLivelihood
 			return pumpkinSpot;
 		}
 
-		Point pot = new(house.X + ForestHouse.Width - 2, house.Y + ForestHouse.Home.Y - 1);
+		Point legacyPot = new(house.X + ForestHouse.Width - 2, house.Y + ForestHouse.Home.Y - 1);
+		Tile legacyTile = Main.tile[legacyPot.X, legacyPot.Y];
+		Point pot = legacyTile.HasUnactuatedTile && legacyTile.TileType == TileID.ClayPot
+			? legacyPot
+			: new(house.X + 4, house.Y + ForestHouse.Home.Y - 1);
 		Tile potTile = Main.tile[pot.X, pot.Y];
 		if (!potTile.HasTile && CanPlaceAt(pot.X, pot.Y, allowHouseWall: true) && !PlayerIn(new Rectangle(pot.X, pot.Y, 1, 1)))
 		{

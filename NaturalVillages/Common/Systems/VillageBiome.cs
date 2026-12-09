@@ -264,7 +264,13 @@ internal static class VillageBiomeCatalog
 
 	internal static bool IsUndergroundLayer(VillageBiome biome) => Get(biome).Layer != VillageLayer.Surface;
 
-	internal static bool IsProtectedStructureTile(Tile tile)
+	internal static bool IsProtectedStructureTile(Tile tile) =>
+		IsProtectedStructureTileCore(x: -1, y: -1, tile, checkOwnership: false);
+
+	internal static bool IsProtectedStructureTile(int x, int y, Tile tile) =>
+		IsProtectedStructureTileCore(x, y, tile, checkOwnership: true);
+
+	private static bool IsProtectedStructureTileCore(int x, int y, Tile tile, bool checkOwnership)
 	{
 		if (tile.HasTile && tile.TileType is TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick
 			or TileID.Hive or TileID.CrispyHoneyBlock or TileID.LihzahrdBrick)
@@ -273,7 +279,11 @@ internal static class VillageBiomeCatalog
 		}
 
 		// Protect desert Pyramids (natural SandstoneBrick combined with SandstoneBrick wall).
-		if (tile.HasTile && tile.TileType == TileID.SandstoneBrick && tile.WallType == WallID.SandstoneBrick)
+		if (tile.HasTile && tile.TileType == TileID.SandstoneBrick && tile.WallType == WallID.SandstoneBrick
+			&& (!checkOwnership
+				|| (!VillageOreHistory.IsConfirmedVillageTile(x, y)
+					&& !VillageOreHistory.IsConfirmedVillageWall(x, y)
+					&& !VillageOreHistory.IsPlayerModifiedTileOrWall(x, y))))
 		{
 			return true;
 		}
@@ -294,7 +304,7 @@ internal static class VillageBiomeCatalog
 		{
 			for (int y = top; y <= bottom; y++)
 			{
-				if (IsProtectedStructureTile(Main.tile[x, y]))
+				if (IsProtectedStructureTile(x, y, Main.tile[x, y]))
 				{
 					return true;
 				}

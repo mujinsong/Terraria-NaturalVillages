@@ -390,6 +390,12 @@ internal static class VillageFortification
 				}
 			}
 
+			if (y < lowY)
+			{
+				int turnDrop = Math.Min(2, lowY - y);
+				y += turnDrop;
+			}
+
 			goingRight = !goingRight;
 		}
 

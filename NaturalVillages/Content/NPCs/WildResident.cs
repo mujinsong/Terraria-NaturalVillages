@@ -5,6 +5,7 @@ using Microsoft.Xna.Framework.Graphics;
 using NaturalVillages.Common.Players;
 using NaturalVillages.Common.Systems;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -18,7 +19,6 @@ public sealed class WildResident : ModNPC
 	private const int BaseLifeMax = 120;
 	private const int BaseDefense = 6;
 	private const int WalkingFrames = 3;
-	private const float JumpSpeed = -7.4f;
 
 	private VillageBiome residentStyle = VillageBiome.Forest;
 	private byte visualSeed;
@@ -51,6 +51,11 @@ public sealed class WildResident : ModNPC
 		NPC.HitSound = SoundID.NPCHit1;
 		NPC.DeathSound = SoundID.NPCDeath1;
 		NPC.aiStyle = -1;
+	}
+
+	public override void OnSpawn(IEntitySource source)
+	{
+		VillageSystem.NotifyActiveResident();
 	}
 
 	public override bool CheckActive() => false;
@@ -188,6 +193,7 @@ public sealed class WildResident : ModNPC
 
 	public override void AI()
 	{
+		VillageSystem.NotifyActiveResident();
 		NPC.stairFall = false;
 		if (NPC.spriteDirection == 0)
 		{
@@ -219,74 +225,8 @@ public sealed class WildResident : ModNPC
 		Patrol();
 	}
 
-	private void WalkTowards(Vector2 feet, float speed)
-	{
-		Vector2 difference = feet - NPC.Bottom;
-		NPC.stairFall = difference.Y > 6f;
-		bool verticalStep = Math.Abs(difference.Y) > 12f;
-		float stopThreshold = verticalStep ? 1f : 5f;
-		if (Math.Abs(difference.X) > stopThreshold)
-		{
-			int moveDirection = Math.Sign(difference.X);
-			Face(moveDirection);
-			float desiredSpeed = Math.Clamp(difference.X / 4f, -speed, speed);
-			if (verticalStep && Math.Abs(desiredSpeed) < 0.8f)
-			{
-				desiredSpeed = moveDirection * Math.Min(0.8f, speed);
-			}
-
-			NPC.velocity.X = desiredSpeed;
-		}
-		else
-		{
-			NPC.velocity.X = 0;
-		}
-
-		if (NPC.velocity.X != 0)
-		{
-			Collision.StepUp(ref NPC.position, ref NPC.velocity, NPC.width, NPC.height, ref NPC.stepSpeed, ref NPC.gfxOffY);
-			if (NPC.collideX && Main.netMode != NetmodeID.MultiplayerClient)
-			{
-				TryOpenBlockingDoor(Math.Sign(NPC.velocity.X));
-			}
-		}
-
-		bool wantsJump = difference.Y < -10f || (NPC.collideX && NPC.velocity.X != 0);
-		bool wantsSwim = NPC.wet && (difference.Y < -8f || (NPC.collideX && NPC.velocity.X != 0));
-		if (jumpDelay == 0 && (NPC.collideY && wantsJump || wantsSwim)
-			&& ResidentPhysics.HasClearance(NPC.position - new Vector2(0, 12), NPC.width, NPC.height))
-		{
-			NPC.velocity.Y = JumpSpeed;
-			jumpDelay = wantsSwim ? 14 : 18;
-		}
-	}
-
-	private void TryOpenBlockingDoor(int moveDirection)
-	{
-		int frontX = (int)((NPC.Center.X + moveDirection * (NPC.width / 2f + 4f)) / 16f);
-		int frontY = (int)(NPC.Center.Y / 16f);
-		if (!WorldGen.InWorld(frontX, frontY, 2))
-		{
-			return;
-		}
-
-		Tile tile = Main.tile[frontX, frontY];
-		if (!tile.HasUnactuatedTile)
-		{
-			return;
-		}
-
-		if (tile.TileType == TileID.ClosedDoor && WorldGen.OpenDoor(frontX, frontY, moveDirection)
-			&& Main.netMode == NetmodeID.Server)
-		{
-			NetMessage.SendTileSquare(-1, frontX - 1, frontY - 2, 3, 5);
-		}
-		else if (tile.TileType == TileID.TallGateClosed && WorldGen.ShiftTallGate(frontX, frontY, closing: false)
-			&& Main.netMode == NetmodeID.Server)
-		{
-			NetMessage.SendTileSquare(-1, frontX, frontY - 3, 1, 6);
-		}
-	}
+	private void WalkTowards(Vector2 feet, float speed) =>
+		VillageResident.WalkNpcTowards(NPC, ref jumpDelay, feet, speed, allowOpenDoor: true);
 
 	private void Patrol()
 	{

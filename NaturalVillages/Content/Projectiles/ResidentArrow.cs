@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Microsoft.Xna.Framework;
 using NaturalVillages.Common.Systems;
 using NaturalVillages.Content.NPCs;
@@ -15,7 +16,24 @@ public sealed class ResidentArrow : ModProjectile
 	internal const float ModeHostilePlayer = 1f;
 	internal const float ModeHostileVillage = 2f;
 
+	internal int TargetVillageId;
+
 	public override string Texture => $"Terraria/Images/Projectile_{ProjectileID.WoodenArrowFriendly}";
+
+	internal static int Spawn(IEntitySource source, Vector2 position, Vector2 velocity, int damage, float knockback,
+		int shooterVillageId, float mode, RangedWeaponStyle style, int targetVillageId = 0)
+	{
+		int idx = Projectile.NewProjectile(source, position, velocity, ModContent.ProjectileType<ResidentArrow>(),
+			damage, knockback, Main.myPlayer, ai0: shooterVillageId, ai1: mode, ai2: (float)style);
+		if (idx >= 0 && idx < Main.maxProjectiles && Main.projectile[idx].ModProjectile is ResidentArrow arrow
+			&& targetVillageId > 0)
+		{
+			arrow.TargetVillageId = targetVillageId;
+			Main.projectile[idx].netUpdate = true;
+		}
+
+		return idx;
+	}
 
 	public override void SetDefaults()
 	{
@@ -60,6 +78,16 @@ public sealed class ResidentArrow : ModProjectile
 		}
 	}
 
+	public override void SendExtraAI(BinaryWriter writer)
+	{
+		writer.Write(TargetVillageId);
+	}
+
+	public override void ReceiveExtraAI(BinaryReader reader)
+	{
+		TargetVillageId = reader.ReadInt32();
+	}
+
 	public override bool? CanHitNPC(NPC target)
 	{
 		if (Projectile.ai[1] == ModeHostilePlayer)
@@ -70,9 +98,11 @@ public sealed class ResidentArrow : ModProjectile
 		if (Projectile.ai[1] == ModeHostileVillage)
 		{
 			int shooterVillage = (int)Projectile.ai[0];
-			if (target.ModNPC is VillageResident other && shooterVillage > 0 && other.VillageId > 0
+			if (target.ModNPC is VillageResident other && !other.IsWild && shooterVillage > 0 && other.VillageId > 0
 				&& other.VillageId != shooterVillage
-				&& VillageSystem.AreVillagesHostile(shooterVillage, other.VillageId))
+				&& (VillageSystem.AreVillagesHostile(shooterVillage, other.VillageId)
+					|| other.PersonalHostileVillageId == shooterVillage
+					|| TargetVillageId == other.VillageId))
 			{
 				return true;
 			}

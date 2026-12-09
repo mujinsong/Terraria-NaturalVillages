@@ -29,6 +29,10 @@ public sealed class VillageResident : ModNPC
 	private const float AttackRange = 24 * 16;
 	private const float CounterattackRange = 16 * 16;
 	private const float JumpSpeed = -7.4f;
+	private const float CombatOccludedRange = 260f;
+	private const int CombatIgnoreTicks = 180;
+	private const int CombatStallTicksThreshold = 45;
+	private const int CombatMaxExpandedNodes = 1400;
 	private const int MinimumHuntStepLimit = 128;
 	private const int MaximumHuntStepLimit = 2000;
 	private const int HuntStallLimit = 120;
@@ -67,7 +71,20 @@ public sealed class VillageResident : ModNPC
 	private float bestWaypointDistance;
 	private int huntStallTicks;
 	private bool huntRoamActive;
+	private int huntBiomeSampleCooldown;
 	private int monsterHitImmunityTicks;
+	private List<Vector2>? combatWaypoints;
+	private int combatWaypointIndex;
+	private Point? combatGoalTile;
+	private int combatRepathCooldown;
+	private int combatStallTicks;
+	private int combatStallCount;
+	private Vector2 combatLastProgressPos;
+	private Point? combatAvoidTile;
+	private int ignoredNpcTarget = -1;
+	private int ignoredNpcCooldown;
+	private int ignoredPlayerTarget = -1;
+	private int ignoredPlayerCooldown;
 
 	internal int VillageId => villageId;
 	internal int HouseholdId => householdId;
@@ -79,6 +96,7 @@ public sealed class VillageResident : ModNPC
 	internal int AttackPlayer => attackPlayer;
 	internal int AttackTarget => attackTarget;
 	internal int PersonalHostileVillageId => personalHostileVillageId;
+	internal bool IsHuntRoamActive => huntRoamActive;
 
 	public override void SetStaticDefaults()
 	{
@@ -101,6 +119,11 @@ public sealed class VillageResident : ModNPC
 		NPC.aiStyle = -1;
 	}
 
+	public override void OnSpawn(IEntitySource source)
+	{
+		VillageSystem.NotifyActiveResident();
+	}
+
 	public override bool CheckActive() => false;
 
 	public override bool CanBeHitByNPC(NPC attacker)
@@ -121,12 +144,13 @@ public sealed class VillageResident : ModNPC
 
 	public override bool? CanBeHitByProjectile(Projectile projectile)
 	{
-		if (projectile.type == ModContent.ProjectileType<ResidentArrow>() && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
+		if (projectile.ModProjectile is ResidentArrow arrow && projectile.ai[1] == ResidentArrow.ModeHostileVillage)
 		{
 			int shooterVillage = (int)projectile.ai[0];
-			return shooterVillage > 0 && villageId > 0 && shooterVillage != villageId
+			return !isWild && shooterVillage > 0 && villageId > 0 && shooterVillage != villageId
 				&& (VillageSystem.AreVillagesHostile(villageId, shooterVillage)
-					|| personalHostileVillageId == shooterVillage);
+					|| personalHostileVillageId == shooterVillage
+					|| arrow.TargetVillageId == villageId);
 		}
 
 		if (projectile.hostile && !projectile.friendly && !projectile.trap && !VillageRaidGlobalNPC.IsBossNearby(NPC.Center))
@@ -337,6 +361,11 @@ public sealed class VillageResident : ModNPC
 	{
 		ResetHunt();
 		ResetWorkProgress();
+		ResetCombatPath();
+		ignoredNpcTarget = -1;
+		ignoredNpcCooldown = 0;
+		ignoredPlayerTarget = -1;
+		ignoredPlayerCooldown = 0;
 		jumpDelay = 0;
 		patrolPauseTicks = 0;
 		lastPatrolTurnX = float.NaN;
@@ -347,6 +376,7 @@ public sealed class VillageResident : ModNPC
 		if (role != newRole)
 		{
 			ResetHunt();
+			ResetCombatPath();
 			role = newRole;
 			attackTarget = -1;
 			attackPlayer = -1;
@@ -528,6 +558,7 @@ public sealed class VillageResident : ModNPC
 
 	public override void AI()
 	{
+		VillageSystem.NotifyActiveResident();
 		NPC.stairFall = false;
 		if (NPC.spriteDirection == 0)
 		{
@@ -547,6 +578,21 @@ public sealed class VillageResident : ModNPC
 		if (monsterHitImmunityTicks > 0)
 		{
 			monsterHitImmunityTicks--;
+		}
+
+		if (ignoredNpcCooldown > 0 && --ignoredNpcCooldown == 0)
+		{
+			ignoredNpcTarget = -1;
+		}
+
+		if (ignoredPlayerCooldown > 0 && --ignoredPlayerCooldown == 0)
+		{
+			ignoredPlayerTarget = -1;
+		}
+
+		if (combatRepathCooldown > 0)
+		{
+			combatRepathCooldown--;
 		}
 
 		if (isWild)
@@ -575,6 +621,7 @@ public sealed class VillageResident : ModNPC
 			{
 				attackPlayer = playerTarget;
 				attackTarget = npcTarget;
+				ResetCombatPath();
 				NPC.netUpdate = true;
 			}
 		}
@@ -666,8 +713,20 @@ public sealed class VillageResident : ModNPC
 
 		if (villageId > 0 && householdId > 0 && !IsWithinTerritory(NPC.Center))
 		{
-			VillageBiome actualBiome = VillageBiomeCatalog.DetectBiomeAt((int)(NPC.Center.X / 16f), (int)(NPC.Bottom.Y / 16f));
-			VillageSystem.RecordHunterOuting(villageId, householdId, actualBiome);
+			if (huntBiomeSampleCooldown <= 0)
+			{
+				huntBiomeSampleCooldown = 60;
+				VillageBiome actualBiome = VillageBiomeCatalog.DetectBiomeAt((int)(NPC.Center.X / 16f), (int)(NPC.Bottom.Y / 16f));
+				VillageSystem.RecordHunterOuting(villageId, householdId, actualBiome);
+			}
+			else
+			{
+				huntBiomeSampleCooldown--;
+			}
+		}
+		else
+		{
+			huntBiomeSampleCooldown = 0;
 		}
 
 		if (attackPlayer >= 0 || attackTarget >= 0 || huntRoute is null || huntTarget is not Vector2 waypoint)
@@ -872,6 +931,7 @@ public sealed class VillageResident : ModNPC
 		huntRoute = null;
 		huntRetryCount = 0;
 		huntRoamActive = false;
+		huntBiomeSampleCooldown = 0;
 		SetHuntTarget(null);
 	}
 
@@ -960,7 +1020,8 @@ public sealed class VillageResident : ModNPC
 
 	private int FindHostileResident(bool revengeDay)
 	{
-		if (villageId <= 0)
+		if (villageId <= 0
+			|| (personalHostileVillageId <= 0 && !VillageSystem.HasAnyHostileVillagesForVillage(villageId)))
 		{
 			return -1;
 		}
@@ -969,10 +1030,12 @@ public sealed class VillageResident : ModNPC
 		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
 		float maxRange = combatRole ? AttackRange : CounterattackRange;
 		float closest = maxRange * maxRange;
+		float fallbackClosest = CombatOccludedRange * CombatOccludedRange;
 		int target = -1;
+		int fallbackTarget = -1;
 		foreach (NPC other in Main.ActiveNPCs)
 		{
-			if (!IsHostileVillageResident(other))
+			if ((other.whoAmI == ignoredNpcTarget && ignoredNpcCooldown > 0) || !IsHostileVillageResident(other))
 			{
 				continue;
 			}
@@ -986,19 +1049,27 @@ public sealed class VillageResident : ModNPC
 
 			float distance = HitboxDistanceSquared(NPC.Hitbox, other.Hitbox);
 			bool inSight = (!ranged && NPC.Hitbox.Intersects(other.Hitbox)) || HasSight(other);
-			if (distance < closest && inSight)
+			if (inSight)
 			{
-				closest = distance;
-				target = other.whoAmI;
+				if (distance < closest)
+				{
+					closest = distance;
+					target = other.whoAmI;
+				}
+			}
+			else if (combatRole && distance < fallbackClosest)
+			{
+				fallbackClosest = distance;
+				fallbackTarget = other.whoAmI;
 			}
 		}
 
-		return target;
+		return target >= 0 ? target : fallbackTarget;
 	}
 
 	private int FindHostilePlayer()
 	{
-		if (villageId <= 0)
+		if (villageId <= 0 || !VillageSystem.HasAnyHostilePlayersForVillage(villageId))
 		{
 			return -1;
 		}
@@ -1007,24 +1078,35 @@ public sealed class VillageResident : ModNPC
 		bool ranged = role is ResidentRole.RangedSoldier or ResidentRole.Hunter;
 		float maxRange = combatRole ? AttackRange : CounterattackRange;
 		float closest = maxRange * maxRange;
+		float fallbackClosest = CombatOccludedRange * CombatOccludedRange;
 		int target = -1;
+		int fallbackTarget = -1;
 		foreach (Player player in Main.ActivePlayers)
 		{
-			if (player.dead || player.ghost || !VillageSystem.IsHostileToPlayer(villageId, player))
+			if ((player.whoAmI == ignoredPlayerTarget && ignoredPlayerCooldown > 0)
+				|| player.dead || player.ghost || !VillageSystem.IsHostileToPlayer(villageId, player))
 			{
 				continue;
 			}
 
 			float distance = HitboxDistanceSquared(NPC.Hitbox, player.Hitbox);
 			bool inSight = (!ranged && NPC.Hitbox.Intersects(player.Hitbox)) || HasSight(player);
-			if (distance < closest && inSight)
+			if (inSight)
 			{
-				closest = distance;
-				target = player.whoAmI;
+				if (distance < closest)
+				{
+					closest = distance;
+					target = player.whoAmI;
+				}
+			}
+			else if (combatRole && distance < fallbackClosest)
+			{
+				fallbackClosest = distance;
+				fallbackTarget = player.whoAmI;
 			}
 		}
 
-		return target;
+		return target >= 0 ? target : fallbackTarget;
 	}
 
 	private int FindAttackTarget(bool revengeDay)
@@ -1040,10 +1122,12 @@ public sealed class VillageResident : ModNPC
 		}
 
 		float closest = AttackRange * AttackRange;
+		float fallbackClosest = CombatOccludedRange * CombatOccludedRange;
 		int target = -1;
+		int fallbackTarget = -1;
 		foreach (NPC enemy in Main.ActiveNPCs)
 		{
-			if (!IsHostileTarget(enemy, NPC))
+			if ((enemy.whoAmI == ignoredNpcTarget && ignoredNpcCooldown > 0) || !IsHostileTarget(enemy, NPC))
 			{
 				continue;
 			}
@@ -1058,14 +1142,22 @@ public sealed class VillageResident : ModNPC
 
 			float distance = HitboxDistanceSquared(NPC.Hitbox, enemy.Hitbox);
 			bool inSight = (role == ResidentRole.MeleeSoldier && NPC.Hitbox.Intersects(enemy.Hitbox)) || HasSight(enemy);
-			if (distance < closest && inSight)
+			if (inSight)
 			{
-				closest = distance;
-				target = enemy.whoAmI;
+				if (distance < closest)
+				{
+					closest = distance;
+					target = enemy.whoAmI;
+				}
+			}
+			else if (distance < fallbackClosest)
+			{
+				fallbackClosest = distance;
+				fallbackTarget = enemy.whoAmI;
 			}
 		}
 
-		return target;
+		return target >= 0 ? target : fallbackTarget;
 	}
 
 	private bool IsWithinTerritory(Vector2 position) =>
@@ -1081,7 +1173,7 @@ public sealed class VillageResident : ModNPC
 		return dx * dx + dy * dy;
 	}
 
-	private void FireRangedVolley(Vector2 aim, int damage, float mode)
+	private void FireRangedVolley(Vector2 aim, int damage, float mode, int targetVillageId = 0)
 	{
 		if (aim.LengthSquared() <= 0.01f)
 		{
@@ -1096,19 +1188,18 @@ public sealed class VillageResident : ModNPC
 			_ => 8.5f,
 		};
 		Vector2 baseVel = Vector2.Normalize(aim) * speed;
-		int arrowType = ModContent.ProjectileType<ResidentArrow>();
 		if (style == RangedWeaponStyle.Firearm && HasUpgradedWeapon)
 		{
 			// Upgraded shotgun/musket fires a crisp 2-pellet spread.
-			Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(-0.07f),
-				arrowType, Math.Max(1, damage - 2), 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
-			Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(0.07f),
-				arrowType, Math.Max(1, damage - 2), 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
+			ResidentArrow.Spawn(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(-0.07f),
+				Math.Max(1, damage - 2), 1.5f, villageId, mode, style, targetVillageId);
+			ResidentArrow.Spawn(NPC.GetSource_FromAI(), NPC.Center, baseVel.RotatedBy(0.07f),
+				Math.Max(1, damage - 2), 1.5f, villageId, mode, style, targetVillageId);
 			return;
 		}
 
-		Projectile.NewProjectile(NPC.GetSource_FromAI(), NPC.Center, baseVel,
-			arrowType, damage, 1.5f, Main.myPlayer, ai0: villageId, ai1: mode, ai2: (float)style);
+		ResidentArrow.Spawn(NPC.GetSource_FromAI(), NPC.Center, baseVel,
+			damage, 1.5f, villageId, mode, style, targetVillageId);
 	}
 
 	private void FightPlayer(Player target)
@@ -1118,15 +1209,7 @@ public sealed class VillageResident : ModNPC
 		bool inSight = (!ranged && NPC.Hitbox.Intersects(target.Hitbox)) || HasSight(target);
 		if (HitboxDistanceSquared(NPC.Hitbox, target.Hitbox) > reach * reach || !inSight)
 		{
-			if (!ranged)
-			{
-				WalkTowards(target.Bottom, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
-			}
-			else
-			{
-				NPC.velocity.X = 0;
-			}
-
+			MoveToCombatTarget(target, targetIsPlayer: true, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
 			return;
 		}
 
@@ -1167,15 +1250,7 @@ public sealed class VillageResident : ModNPC
 		bool inSight = (!ranged && NPC.Hitbox.Intersects(enemy.Hitbox)) || HasSight(enemy);
 		if (HitboxDistanceSquared(NPC.Hitbox, enemy.Hitbox) > reach * reach || !inSight)
 		{
-			if (!ranged)
-			{
-				WalkTowards(enemy.Bottom, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
-			}
-			else
-			{
-				NPC.velocity.X = 0;
-			}
-
+			MoveToCombatTarget(enemy, targetIsPlayer: false, role == ResidentRole.MeleeSoldier ? 1.85f : 1.55f);
 			return;
 		}
 
@@ -1192,7 +1267,8 @@ public sealed class VillageResident : ModNPC
 		{
 			attackDelay = upgraded ? 76 : 96;
 			int damage = (role == ResidentRole.RangedSoldier ? 15 : 13) + (upgraded ? 5 : 0);
-			FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeHostileVillage);
+			int enemyVillageId = enemy.ModNPC is VillageResident targetRes ? targetRes.villageId : 0;
+			FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeHostileVillage, enemyVillageId);
 			return;
 		}
 
@@ -1213,15 +1289,7 @@ public sealed class VillageResident : ModNPC
 		bool inSight = (melee && NPC.Hitbox.Intersects(enemy.Hitbox)) || HasSight(enemy);
 		if (HitboxDistanceSquared(NPC.Hitbox, enemy.Hitbox) > reach * reach || !inSight)
 		{
-			if (melee)
-			{
-				WalkTowards(enemy.Bottom, 1.8f);
-			}
-			else
-			{
-				NPC.velocity.X = 0;
-			}
-
+			MoveToCombatTarget(enemy, targetIsPlayer: false, melee ? 1.8f : 1.55f);
 			return;
 		}
 
@@ -1247,57 +1315,392 @@ public sealed class VillageResident : ModNPC
 		FireRangedVolley(enemy.Center - NPC.Center, damage, ResidentArrow.ModeMonster);
 	}
 
-	private void WalkTowards(Vector2 feet, float speed)
+	private void MoveToCombatTarget(Entity target, bool targetIsPlayer, float speed)
 	{
-		Vector2 difference = feet - NPC.Bottom;
-		NPC.stairFall = difference.Y > 6f;
+		if (Main.netMode == NetmodeID.MultiplayerClient)
+		{
+			WalkTowards(target.Bottom, speed);
+			return;
+		}
+
+		if (combatLastProgressPos == Vector2.Zero)
+		{
+			combatLastProgressPos = NPC.Bottom;
+		}
+
+		if (Vector2.DistanceSquared(NPC.Bottom, combatLastProgressPos) > 12f * 12f)
+		{
+			combatLastProgressPos = NPC.Bottom;
+			combatStallTicks = 0;
+			if (combatAvoidTile is Point avoid)
+			{
+				Vector2 avoidWorld = new(avoid.X * 16f + 8f, avoid.Y * 16f);
+				if (Vector2.DistanceSquared(NPC.Bottom, avoidWorld) > 48f * 48f)
+				{
+					combatStallCount = 0;
+					combatAvoidTile = null;
+				}
+			}
+			else
+			{
+				combatStallCount = 0;
+			}
+		}
+		else
+		{
+			combatStallTicks++;
+		}
+
+		if (combatStallTicks >= CombatStallTicksThreshold)
+		{
+			if (combatStallCount == 0)
+			{
+				int avoidDir = NPC.direction != 0 ? NPC.direction : Math.Sign(target.Center.X - NPC.Center.X);
+				combatAvoidTile = avoidDir != 0
+					? new Point((int)(NPC.Center.X / 16f) + avoidDir, (int)((NPC.Bottom.Y - 4f) / 16f))
+					: null;
+				combatStallCount = 1;
+				combatStallTicks = 0;
+				combatWaypoints = null;
+				combatRepathCooldown = 0;
+			}
+			else
+			{
+				IgnoreCombatTarget(target, targetIsPlayer);
+				NPC.velocity.X = 0;
+				return;
+			}
+		}
+
+		Point goalTile = target.Bottom.ToTileCoordinates();
+		bool goalMoved = !combatGoalTile.HasValue
+			|| Math.Abs(goalTile.X - combatGoalTile.Value.X) >= 2
+			|| Math.Abs(goalTile.Y - combatGoalTile.Value.Y) >= 2;
+		if (!combatAvoidTile.HasValue
+			&& (combatWaypoints is null || combatWaypointIndex >= combatWaypoints.Count || goalMoved)
+			&& CanWalkDirectFlat(NPC.Bottom, target.Bottom)
+			&& HasSight(target))
+		{
+			combatWaypoints = null;
+			combatWaypointIndex = 0;
+			combatGoalTile = goalTile;
+			combatRepathCooldown = 12;
+			WalkTowards(target.Bottom, speed);
+			return;
+		}
+
+		if (combatRepathCooldown <= 0 && (combatWaypoints is null || goalMoved))
+		{
+			if (!VillageSystem.TryConsumeCombatPathfindBudget())
+			{
+				combatRepathCooldown = 4 + (NPC.whoAmI & 3);
+			}
+			else
+			{
+				combatRepathCooldown = 25;
+				List<Vector2>? planned = VillageSystem.PlanCombatRoute(NPC.Bottom, target.Bottom, combatAvoidTile,
+					CombatMaxExpandedNodes, out _);
+				combatGoalTile = goalTile;
+				if (planned is not null)
+				{
+					combatWaypoints = planned;
+					combatWaypointIndex = 0;
+				}
+				else if (!HasSight(target))
+				{
+					if (combatStallCount == 0)
+					{
+						combatStallCount = 1;
+						combatWaypoints = null;
+						combatRepathCooldown = 15;
+						NPC.velocity.X = 0;
+						return;
+					}
+
+					IgnoreCombatTarget(target, targetIsPlayer);
+					NPC.velocity.X = 0;
+					return;
+				}
+				else
+				{
+					combatWaypoints = null;
+				}
+			}
+		}
+
+		while (combatWaypoints is not null && combatWaypointIndex < combatWaypoints.Count)
+		{
+			Vector2 waypoint = combatWaypoints[combatWaypointIndex];
+			Vector2 offset = waypoint - NPC.Bottom;
+			if (Math.Abs(offset.X) <= 10f && Math.Abs(offset.Y) <= 22f)
+			{
+				combatWaypointIndex++;
+				combatStallTicks = 0;
+				continue;
+			}
+
+			WalkTowards(waypoint, speed);
+			return;
+		}
+
+		int directDir = Math.Sign(target.Bottom.X - NPC.Bottom.X);
+		if (Math.Abs(target.Bottom.X - NPC.Bottom.X) > 24f
+			&& !HasWalkableFloorAhead(NPC, directDir)
+			&& !HasSight(target))
+		{
+			NPC.velocity.X = 0;
+			return;
+		}
+
+		WalkTowards(target.Bottom, speed);
+	}
+
+	private void IgnoreCombatTarget(Entity target, bool targetIsPlayer)
+	{
+		if (targetIsPlayer)
+		{
+			ignoredPlayerTarget = target.whoAmI;
+			ignoredPlayerCooldown = CombatIgnoreTicks;
+			attackPlayer = -1;
+		}
+		else
+		{
+			ignoredNpcTarget = target.whoAmI;
+			ignoredNpcCooldown = CombatIgnoreTicks;
+			attackTarget = -1;
+		}
+
+		ResetCombatPath();
+		targetSearchDelay = 0;
+		NPC.netUpdate = true;
+	}
+
+	private void ResetCombatPath()
+	{
+		combatWaypoints = null;
+		combatWaypointIndex = 0;
+		combatGoalTile = null;
+		combatRepathCooldown = 0;
+		combatStallTicks = 0;
+		combatStallCount = 0;
+		combatLastProgressPos = NPC.Bottom;
+		combatAvoidTile = null;
+	}
+
+	private static bool CanWalkDirectFlat(Vector2 startBottom, Vector2 goalBottom)
+	{
+		if (MathF.Abs(goalBottom.Y - startBottom.Y) > 12f
+			|| MathF.Abs(goalBottom.X - startBottom.X) > 192f)
+		{
+			return false;
+		}
+
+		int startX = (int)(startBottom.X / 16f);
+		int goalX = (int)(goalBottom.X / 16f);
+		int floorY = (int)((startBottom.Y - 1f) / 16f) + 1;
+		int minX = Math.Min(startX, goalX);
+		int maxX = Math.Max(startX, goalX);
+		for (int x = minX; x <= maxX; x++)
+		{
+			if (!WorldGen.InWorld(x, floorY, 2) || floorY < 4)
+			{
+				return false;
+			}
+
+			Tile floor = Main.tile[x, floorY];
+			bool hasFlatFloor = floor.HasUnactuatedTile && floor.Slope == SlopeType.Solid && !floor.IsHalfBlock
+				&& (Main.tileSolid[floor.TileType] || Main.tileSolidTop[floor.TileType] || TileID.Sets.Platforms[floor.TileType]);
+			if (!hasFlatFloor)
+			{
+				return false;
+			}
+
+			for (int y = floorY - 3; y <= floorY - 1; y++)
+			{
+				Tile body = Main.tile[x, y];
+				if (body.HasUnactuatedTile
+					&& (WorldGen.SolidOrSlopedTile(body) || body.TileType == TileID.ClosedDoor
+						|| TileID.Sets.OpenDoorID[body.TileType] >= 0 || body.TileType == TileID.TallGateClosed))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	private static bool HasWalkableFloorAhead(NPC npc, int moveDirection)
+	{
+		if (moveDirection == 0)
+		{
+			return true;
+		}
+
+		int frontX = (int)((npc.Center.X + moveDirection * (npc.width / 2f + 8f)) / 16f);
+		int footY = (int)(npc.Bottom.Y / 16f);
+		for (int dy = -1; dy <= 4; dy++)
+		{
+			if (ResidentPhysics.TryStandOn(frontX, footY + dy, HitboxWidth, HitboxHeight, allowPlatforms: true, out _))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private void WalkTowards(Vector2 feet, float speed) =>
+		WalkNpcTowards(NPC, ref jumpDelay, feet, speed, NPC.ai[3] == 0 || marchTarget.HasValue);
+
+	internal static void WalkNpcTowards(NPC npc, ref int jumpDelay, Vector2 feet, float speed, bool allowOpenDoor)
+	{
+		Vector2 difference = feet - npc.Bottom;
+		npc.stairFall = ShouldDropThroughPlatform(npc, difference);
 		bool verticalStep = Math.Abs(difference.Y) > 12f;
 		float stopThreshold = verticalStep ? 1f : 5f;
+		int moveDirection = 0;
 		if (Math.Abs(difference.X) > stopThreshold)
 		{
-			int moveDirection = Math.Sign(difference.X);
-			Face(moveDirection);
+			moveDirection = Math.Sign(difference.X);
+			FaceNpc(npc, moveDirection);
 			float desiredSpeed = Math.Clamp(difference.X / 4f, -speed, speed);
 			if (verticalStep && Math.Abs(desiredSpeed) < 0.8f)
 			{
 				desiredSpeed = moveDirection * Math.Min(0.8f, speed);
 			}
 
-			NPC.velocity.X = desiredSpeed;
+			npc.velocity.X = desiredSpeed;
 		}
 		else
 		{
-			NPC.velocity.X = 0;
+			npc.velocity.X = 0;
 		}
 
-		if (NPC.velocity.X != 0)
+		bool openedDoor = false;
+		if (npc.velocity.X != 0)
 		{
-			Collision.StepUp(ref NPC.position, ref NPC.velocity, NPC.width, NPC.height, ref NPC.stepSpeed, ref NPC.gfxOffY);
-			if (NPC.collideX && (NPC.ai[3] == 0 || marchTarget.HasValue) && Main.netMode != NetmodeID.MultiplayerClient)
+			Collision.StepUp(ref npc.position, ref npc.velocity, npc.width, npc.height, ref npc.stepSpeed, ref npc.gfxOffY);
+			if (npc.collideX && allowOpenDoor && Main.netMode != NetmodeID.MultiplayerClient)
 			{
-				TryOpenBlockingDoor(Math.Sign(NPC.velocity.X));
+				openedDoor = TryOpenBlockingDoor(npc, Math.Sign(npc.velocity.X));
 			}
 		}
 
-		bool wantsJump = difference.Y < -10f || (NPC.collideX && NPC.velocity.X != 0);
-		bool wantsSwim = NPC.wet && (difference.Y < -8f || (NPC.collideX && NPC.velocity.X != 0));
-		if (jumpDelay == 0 && (NPC.collideY && wantsJump || wantsSwim)
-			&& ResidentPhysics.HasClearance(NPC.position - new Vector2(0, 12), NPC.width, NPC.height))
+		if (openedDoor)
 		{
-			NPC.velocity.Y = JumpSpeed;
+			return;
+		}
+
+		bool ascendingStair = IsAscendingSlopedStair(npc, moveDirection, difference);
+		bool verticalPlatformClimb = difference.Y < -14f && Math.Abs(difference.X) <= 18f;
+		bool wantsJump = (!ascendingStair && (difference.Y < -10f || verticalPlatformClimb))
+			|| (npc.collideX && npc.velocity.X != 0);
+		bool wantsSwim = npc.wet && ((!ascendingStair && difference.Y < -8f) || (npc.collideX && npc.velocity.X != 0));
+		if (jumpDelay == 0 && (npc.collideY && wantsJump || wantsSwim)
+			&& ResidentPhysics.HasClearance(npc.position - new Vector2(0, 12), npc.width, npc.height))
+		{
+			npc.velocity.Y = JumpSpeed;
 			jumpDelay = wantsSwim ? 14 : 18;
 		}
 	}
 
-	private bool TryOpenBlockingDoor(int moveDirection)
+	private static bool ShouldDropThroughPlatform(NPC npc, Vector2 difference)
+	{
+		bool wantsDrop = (difference.Y >= 20f && Math.Abs(difference.X) <= 22f)
+			|| (difference.Y >= 14f && Math.Abs(difference.X) <= 10f);
+		if (!wantsDrop)
+		{
+			return false;
+		}
+
+		int minX = Math.Clamp((int)((npc.Left.X + 2f) / 16f), 0, Main.maxTilesX - 1);
+		int maxX = Math.Clamp((int)((npc.Right.X - 2f) / 16f), 0, Main.maxTilesX - 1);
+		int footY = Math.Clamp((int)((npc.Bottom.Y + 2f) / 16f), 0, Main.maxTilesY - 1);
+		bool foundFlatPlatform = false;
+		for (int x = minX; x <= maxX; x++)
+		{
+			Tile tile = Main.tile[x, footY];
+			if (!tile.HasUnactuatedTile)
+			{
+				continue;
+			}
+
+			bool isPlatform = TileID.Sets.Platforms[tile.TileType]
+				|| (Main.tileSolidTop[tile.TileType] && tile.TileFrameY == 0);
+			if (isPlatform)
+			{
+				if (tile.Slope != SlopeType.Solid)
+				{
+					return false;
+				}
+
+				foundFlatPlatform = true;
+			}
+			else if (WorldGen.SolidOrSlopedTile(tile))
+			{
+				return false;
+			}
+		}
+
+		return foundFlatPlatform;
+	}
+
+	private static bool IsAscendingSlopedStair(NPC npc, int moveDirection, Vector2 difference)
+	{
+		if (moveDirection == 0 || difference.Y >= -2f || Math.Abs(difference.X) <= 6f
+			|| (difference.Y < -24f && Math.Abs(difference.X) <= 18f))
+		{
+			return false;
+		}
+
+		int footX = (int)(npc.Center.X / 16f);
+		int footY = (int)((npc.Bottom.Y - 1f) / 16f);
+		for (int step = 0; step <= 2; step++)
+		{
+			int checkX = footX + moveDirection * step;
+			for (int dy = -1; dy <= 1; dy++)
+			{
+				int checkY = footY + dy;
+				if (!WorldGen.InWorld(checkX, checkY, 2))
+				{
+					continue;
+				}
+
+				Tile tile = Main.tile[checkX, checkY];
+				if (!tile.HasUnactuatedTile || tile.Slope == SlopeType.Solid)
+				{
+					continue;
+				}
+
+				bool isPlatformOrSolid = TileID.Sets.Platforms[tile.TileType]
+					|| (Main.tileSolidTop[tile.TileType] && tile.TileFrameY == 0)
+					|| WorldGen.SolidOrSlopedTile(tile);
+				if (!isPlatformOrSolid)
+				{
+					continue;
+				}
+
+				if ((moveDirection > 0 && tile.Slope == SlopeType.SlopeDownRight)
+					|| (moveDirection < 0 && tile.Slope == SlopeType.SlopeDownLeft))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	internal static bool TryOpenBlockingDoor(NPC npc, int moveDirection)
 	{
 		if (moveDirection == 0)
 		{
 			return false;
 		}
 
-		int frontX = (int)((NPC.Center.X + moveDirection * (NPC.width / 2f + 4f)) / 16f);
-		ReadOnlySpan<int> probeYs = [(int)(NPC.Center.Y / 16f), (int)((NPC.Bottom.Y - 12f) / 16f)];
+		int frontX = (int)((npc.Center.X + moveDirection * (npc.width / 2f + 4f)) / 16f);
+		ReadOnlySpan<int> probeYs = [(int)(npc.Center.Y / 16f), (int)((npc.Bottom.Y - 12f) / 16f)];
 		foreach (int frontY in probeYs)
 		{
 			if (!WorldGen.InWorld(frontX, frontY, 2))
@@ -1368,7 +1771,7 @@ public sealed class VillageResident : ModNPC
 		}
 		else if (NPC.collideX)
 		{
-			if (Main.netMode != NetmodeID.MultiplayerClient && TryOpenBlockingDoor((int)direction))
+			if (Main.netMode != NetmodeID.MultiplayerClient && TryOpenBlockingDoor(NPC, (int)direction))
 			{
 				lastPatrolTurnX = float.NaN;
 				return;
@@ -1400,11 +1803,14 @@ public sealed class VillageResident : ModNPC
 		NPC.velocity.X = direction * 0.75f;
 	}
 
-	private void Face(int direction)
+	private void Face(int direction) =>
+		FaceNpc(NPC, direction);
+
+	private static void FaceNpc(NPC npc, int direction)
 	{
-		NPC.direction = direction;
+		npc.direction = direction;
 		// Terraria flips NPC sprites when spriteDirection is 1. This sprite faces right by default.
-		NPC.spriteDirection = -direction;
+		npc.spriteDirection = -direction;
 	}
 
 	public override void FindFrame(int frameHeight)

@@ -7,7 +7,7 @@ Surface and underground villages grow one household at a time. Once their homes 
 
 [list]
 [*][b]20 Biome Villages & Mixed Styles[/b]: 10 surface, 9 underground, and Underworld village styles with matching clan banners, Ocean stilt piers, underground chamber bridges, and mixed-style expansions when biomes spread.
-[*][b]Wild Residents & Fortified Towns[/b]: wandering residents roam the world to join villages or found new ones; at 10 households villages become fortified towns with keeps, gates, walls, watchtowers, and upgraded guard gear.
+[*][b]Per-Biome Settlements, 3-Day Growth & Fortified Towns[/b]: each surface biome spawns 1 village at worldgen (30% per underground/Underworld biome) and expands by 1 household every 3 dawns; at 10 households villages become fortified towns with keeps, gates, walls, watchtowers, and upgraded guard gear.
 [*][b]Livelihoods & Hunting[/b]: Farmers grow Pumpkins and 7 herbs, Miners extract natural underground ore safely, Ranchers tend critter cages, and Hunters bring biome monster drops home using bows, crossbows, or firearms.
 [*][b]Banners, Diplomacy & Revenge Day[/b]: Clan banners reserve rooms exclusively for villagers. Craft a [b]Raider's Mark[/b] to raid banners/villagers, a [b]War Declaration[/b] to spark inter-village war, or a [b]Revenge Horn[/b] to call Revenge Day at dawn; fallen villages become reclaimable ruins.
 [*][b]Multiplayer[/b]: construction, chests, and villager state are synced by the server.
@@ -22,7 +22,7 @@ Source code (MIT): [url=https://github.com/mujinsong/Terraria-NaturalVillages]gi
 
 [list]
 [*][b]20 种生态村落与混合风格[/b]：涵盖地表 10 种、地下 9 种与地狱共 20 套建材与部落旗样式，海洋高脚屋以栈桥相连、地下洞室自动铺桥修路，群系蔓延后自动开启混合风格扩建。
-[*][b]野生居民与十户升镇[/b]：流浪居民游荡入籍或拓荒建新村；满 10 户晋升城镇，建设主堡、城门、城墙、箭楼、分层要塞或港堡，并升级守军与猎户装备。
+[*][b]单生态定居、三日扩建与十户升镇[/b]：开图时每个地表生态建立 1 座村落（地下/地狱各 30%），每 3 个游戏日黎明自动扩建新户；满 10 户晋升城镇，建设主堡、城门、城墙、箭楼、分层要塞或港堡，并升级守军与猎户装备。
 [*][b]生产与狩猎[/b]：农夫种南瓜与 7 种草药、矿工开采自然矿石、养殖户照看动物笼、猎户持弓/弩/火器巡猎并将生态怪物战利品存入产出箱。
 [*][b]部落旗、外交道具与复仇日[/b]：部落旗独占村屋防原版 NPC 入住。合成「[b]掠村令[/b]」拆旗掠村、「[b]战书[/b]」引发两村互敌、「[b]复仇号角[/b]」预约次日复仇日出征；覆灭村落沦为可拆除重建的遗迹。
 [*][b]多人联机[/b]：建造、箱子与居民状态均由服务器同步。

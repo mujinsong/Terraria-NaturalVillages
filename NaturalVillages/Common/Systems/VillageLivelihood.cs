@@ -494,26 +494,8 @@ internal static class VillageLivelihood
 		int firstY = Math.Max(10, house.Y + ForestHouse.Height - 2);
 		int lastY = Math.Min(Main.maxTilesY - 10, house.Y + ForestHouse.Height + ForestHouse.FoundationDepth + 1);
 		int floorY = Math.Clamp(house.Y + ForestHouse.Height - 1, firstY, lastY);
-		for (int workX = house.X - 1; workX >= house.X - ForestHouse.WorkAreaWidth; workX--)
-		{
-			for (int y = floorY; y <= lastY; y++)
-			{
-				Point footing = new(workX, y);
-				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom) && footings.TryAdd(footing, bottom))
-				{
-					fronts.Enqueue(footing);
-				}
-			}
-
-			for (int y = floorY - 1; y >= firstY; y--)
-			{
-				Point footing = new(workX, y);
-				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom) && footings.TryAdd(footing, bottom))
-				{
-					fronts.Enqueue(footing);
-				}
-			}
-		}
+		SeedMinerSideStarts(house, ForestHouse.LeftDoorX, house.X - 1, -1, firstY, lastY, floorY, reach, fronts, footings);
+		SeedMinerSideStarts(house, ForestHouse.RightDoorX, house.X + ForestHouse.Width, 1, firstY, lastY, floorY, reach, fronts, footings);
 
 		while (fronts.TryDequeue(out Point stand))
 		{
@@ -594,6 +576,66 @@ internal static class VillageLivelihood
 		}
 
 		return null;
+	}
+
+	private static void SeedMinerSideStarts(Point house, int doorLocalX, int firstWorkX, int direction,
+		int firstY, int lastY, int floorY, Rectangle reach, Queue<Point> fronts, Dictionary<Point, Vector2> footings)
+	{
+		if (IsMinerDoorBlocked(house, doorLocalX))
+		{
+			return;
+		}
+
+		for (int step = 0; step < ForestHouse.WorkAreaWidth; step++)
+		{
+			int workX = firstWorkX + direction * step;
+			bool foundInColumn = false;
+			for (int y = floorY; y <= lastY; y++)
+			{
+				Point footing = new(workX, y);
+				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom))
+				{
+					foundInColumn = true;
+					if (footings.TryAdd(footing, bottom))
+					{
+						fronts.Enqueue(footing);
+					}
+				}
+			}
+
+			for (int y = floorY - 1; y >= firstY; y--)
+			{
+				Point footing = new(workX, y);
+				if (reach.Contains(footing) && TryStand(workX, y, out Vector2 bottom))
+				{
+					foundInColumn = true;
+					if (footings.TryAdd(footing, bottom))
+					{
+						fronts.Enqueue(footing);
+					}
+				}
+			}
+
+			if (!foundInColumn)
+			{
+				break;
+			}
+		}
+	}
+
+	private static bool IsMinerDoorBlocked(Point house, int doorLocalX)
+	{
+		int wx = house.X + doorLocalX;
+		for (int dy = 0; dy < 3; dy++)
+		{
+			Tile t = Main.tile[wx, house.Y + ForestHouse.DoorTop + dy];
+			if (t.HasUnactuatedTile && t.TileType != TileID.ClosedDoor && WorldGen.SolidOrSlopedTile(t))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private static bool CanMine(int x, int y, IReadOnlyList<Rectangle> reservedPlots, out int item)
@@ -1854,7 +1896,12 @@ public sealed class VillageOreHistory : ModSystem
 	private static void TrackKilledOre(On_WorldGen.orig_KillTile original, int i, int j, bool fail, bool effectOnly, bool noItem)
 	{
 		original(i, j, fail, effectOnly, noItem);
-		if (Main.netMode == NetmodeID.MultiplayerClient || WorldGen.gen || !WorldGen.InWorld(i, j))
+		if (fail || effectOnly || Main.netMode == NetmodeID.MultiplayerClient || WorldGen.gen || !WorldGen.InWorld(i, j))
+		{
+			return;
+		}
+
+		if (PlayerTiles.Count == 0 && VillageTiles.Count == 0 && PlayerOre.Count == 0 && PlayerCrops.Count == 0)
 		{
 			return;
 		}

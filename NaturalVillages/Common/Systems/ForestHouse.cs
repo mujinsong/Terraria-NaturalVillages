@@ -832,7 +832,7 @@ internal static class ForestHouse
 	internal static bool IsTrimmableNaturalVegetation(int x, int y, Tile tile)
 	{
 		if (!tile.HasUnactuatedTile || tile.TileColor != PaintID.None || tile.IsTileInvisible || tile.IsTileFullbright
-			|| VillageOreHistory.HasPlayerTile(x, y) || VillageBiomeCatalog.IsProtectedStructureTile(tile))
+			|| VillageOreHistory.HasPlayerTile(x, y) || VillageBiomeCatalog.IsProtectedStructureTile(x, y, tile))
 		{
 			return false;
 		}
@@ -888,7 +888,9 @@ internal static class ForestHouse
 			return false;
 		}
 
-		Rectangle work = new(origin.X * 16, origin.Y * 16, Width * 16, (Height + FoundationDepth) * 16);
+		bool allowWaterBelow = blueprint.Primary == VillageBiome.Ocean;
+		int maxPostDepth = allowWaterBelow ? OceanStiltDepth : FoundationDepth;
+		Rectangle work = new(origin.X * 16, origin.Y * 16, Width * 16, (Height + maxPostDepth) * 16);
 		foreach (Player player in Main.ActivePlayers)
 		{
 			if (!player.dead && player.Hitbox.Intersects(work))
@@ -1192,7 +1194,22 @@ internal static class ForestHouse
 
 		if (!tile.HasTile)
 		{
-			WorldGen.PlaceTile(x, y, blockType, mute: true);
+			Rectangle tileRect = new(x * 16, y * 16, 16, 16);
+			foreach (NPC npc in Main.ActiveNPCs)
+			{
+				if (npc.Hitbox.Intersects(tileRect))
+				{
+					Vector2 lifted = new(npc.position.X, y * 16f - npc.height);
+					if (ResidentPhysics.HasClearance(lifted, npc.width, npc.height))
+					{
+						npc.position = lifted;
+						npc.velocity.Y = 0f;
+						npc.netUpdate = true;
+					}
+				}
+			}
+
+			WorldGen.PlaceTile(x, y, blockType, mute: true, forced: true);
 		}
 
 		if (IsSolidFrameBlock(tile, blockType))
@@ -1300,7 +1317,9 @@ internal static class ForestHouse
 			return false;
 		}
 
-		Rectangle work = new(origin.X * 16, origin.Y * 16, Width * 16, (Height + FoundationDepth) * 16);
+		bool allowWaterBelow = blueprint.Primary == VillageBiome.Ocean;
+		int maxPostDepth = allowWaterBelow ? OceanStiltDepth : FoundationDepth;
+		Rectangle work = new(origin.X * 16, origin.Y * 16, Width * 16, (Height + maxPostDepth) * 16);
 		foreach (Player player in Main.ActivePlayers)
 		{
 			if (!player.dead && player.Hitbox.Intersects(work))
@@ -1325,7 +1344,8 @@ internal static class ForestHouse
 				for (int y = ground - 1; y >= origin.Y + Height; y--)
 				{
 					Tile tile = Main.tile[x, y];
-					if (!tile.HasTile && !HasOtherObstruction(tile) && !VillageOreHistory.HasPlayerTile(x, y)
+					bool postObstruction = allowWaterBelow ? HasNonWaterObstruction(tile) : HasOtherObstruction(tile);
+					if (!tile.HasTile && !postObstruction && !VillageOreHistory.HasPlayerTile(x, y)
 						&& PlaceSolidBlock(x, y, postTile, trimGrowth: false))
 					{
 						repaired = true;
@@ -1755,7 +1775,7 @@ internal static class ForestHouse
 		}
 
 		tile = Main.tile[worldX, worldY];
-		return tile.HasTile && !IsProtectedChestTile(worldX, worldY) && !VillageBiomeCatalog.IsProtectedStructureTile(tile)
+		return tile.HasTile && !IsProtectedChestTile(worldX, worldY) && !VillageBiomeCatalog.IsProtectedStructureTile(worldX, worldY, tile)
 			&& !HasOtherObstruction(tile) && tile.TileColor == PaintID.None && !tile.IsTileInvisible && !tile.IsTileFullbright;
 	}
 

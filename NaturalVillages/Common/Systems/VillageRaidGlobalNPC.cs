@@ -13,6 +13,11 @@ public sealed class VillageRaidGlobalNPC : GlobalNPC
 	private const float PlayerCloserYieldRange = 14f * 16f;
 	private const int VillageZoneRangeTiles = 56;
 
+	private Vector2? cachedRaidTarget;
+	private int raidScanCooldown;
+
+	public override bool InstancePerEntity => true;
+
 	internal static bool CanMonsterDamageResident(NPC npc)
 	{
 		if (!npc.active || npc.friendly || npc.townNPC || npc.CountsAsACritter || npc.boss
@@ -48,15 +53,23 @@ public sealed class VillageRaidGlobalNPC : GlobalNPC
 			return;
 		}
 
-		ApplyContactDamageToResidents(npc);
+		if (VillageSystem.HasAnyActiveResidentNpc)
+		{
+			ApplyContactDamageToResidents(npc);
+		}
 
 		if (npc.realLife >= 0 && npc.realLife != npc.whoAmI)
 		{
 			return;
 		}
 
-		Vector2? raidTarget = FindRaidTarget(npc);
-		if (raidTarget is Vector2 targetPos)
+		if (--raidScanCooldown <= 0)
+		{
+			raidScanCooldown = 10 + (npc.whoAmI & 3);
+			cachedRaidTarget = FindRaidTarget(npc);
+		}
+
+		if (cachedRaidTarget is Vector2 targetPos)
 		{
 			SteerTowardTarget(npc, targetPos);
 		}
@@ -103,18 +116,21 @@ public sealed class VillageRaidGlobalNPC : GlobalNPC
 
 		float closestResidentDistSq = MonsterRaidSearchRange * MonsterRaidSearchRange;
 		Vector2? nearestResidentPos = null;
-		foreach (NPC other in Main.ActiveNPCs)
+		if (VillageSystem.HasAnyActiveResidentNpc)
 		{
-			if (other.ModNPC is not VillageResident)
+			foreach (NPC other in Main.ActiveNPCs)
 			{
-				continue;
-			}
+				if (other.ModNPC is not VillageResident)
+				{
+					continue;
+				}
 
-			float dSq = Vector2.DistanceSquared(monster.Center, other.Center);
-			if (dSq < closestResidentDistSq)
-			{
-				closestResidentDistSq = dSq;
-				nearestResidentPos = other.Center;
+				float dSq = Vector2.DistanceSquared(monster.Center, other.Center);
+				if (dSq < closestResidentDistSq)
+				{
+					closestResidentDistSq = dSq;
+					nearestResidentPos = other.Center;
+				}
 			}
 		}
 

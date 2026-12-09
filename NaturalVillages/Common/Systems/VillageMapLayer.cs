@@ -3,6 +3,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using NaturalVillages.Content.NPCs;
 using NaturalVillages.Content.Tiles;
+using ReLogic.Content;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.Localization;
@@ -14,12 +15,29 @@ namespace NaturalVillages.Common.Systems;
 
 public sealed class VillageMapLayer : ModMapLayer
 {
+	private Asset<Texture2D>? bannerTextureAsset;
+	private Asset<Texture2D>? residentTextureAsset;
+	private Asset<Texture2D>? wildTextureAsset;
+	private readonly Dictionary<(int VillageId, int HouseholdId), (Vector2 Center, VillageBiome Style, ResidentRole Role)> livePositions = [];
+	private readonly HashSet<(int VillageId, int HouseholdId)> drawnKeys = [];
+	private readonly List<(Vector2 Center, string FullName, VillageBiome Style)> liveWildNpcs = [];
+
+	public override void Unload()
+	{
+		bannerTextureAsset = null;
+		residentTextureAsset = null;
+		wildTextureAsset = null;
+		livePositions.Clear();
+		drawnKeys.Clear();
+		liveWildNpcs.Clear();
+	}
+
 	public override void Draw(ref MapOverlayDrawContext context, ref string text)
 	{
 		VillageSystem.GetMapSnapshot(out IReadOnlyList<VillageSystem.MapVillagePin> villagePins,
 			out IReadOnlyList<VillageSystem.MapResidentPin> residentPins);
 
-		Texture2D bannerTex = ModContent.Request<Texture2D>("NaturalVillages/Content/Tiles/VillageBanner").Value;
+		Texture2D bannerTex = (bannerTextureAsset ??= ModContent.Request<Texture2D>("NaturalVillages/Content/Tiles/VillageBanner")).Value;
 		foreach (VillageSystem.MapVillagePin pin in villagePins)
 		{
 			var frame = new SpriteFrame((byte)VillageBiomeCatalog.Count, 1, (byte)VillageBanner.StyleForBiome(pin.Biome), 0)
@@ -33,23 +51,28 @@ public sealed class VillageMapLayer : ModMapLayer
 			}
 		}
 
-		// Collect live loaded resident positions so map icons track active NPCs smoothly on client & singleplayer.
-		var livePositions = new Dictionary<(int VillageId, int HouseholdId), (Vector2 Center, VillageBiome Style, ResidentRole Role)>();
+		// Collect live loaded residents and wild migrants in one ActiveNPCs pass so map icons track smoothly.
+		livePositions.Clear();
+		drawnKeys.Clear();
+		liveWildNpcs.Clear();
 		foreach (NPC npc in Main.ActiveNPCs)
 		{
 			if (npc.ModNPC is VillageResident live && live.VillageId > 0 && live.HouseholdId > 0 && !live.IsWild)
 			{
 				livePositions[(live.VillageId, live.HouseholdId)] = (npc.Center, live.ResidentStyle, live.Role);
 			}
+			else if (npc.ModNPC is WildResident wild)
+			{
+				liveWildNpcs.Add((npc.Center, npc.FullName, wild.ResidentStyle));
+			}
 		}
 
-		Texture2D residentTex = ModContent.Request<Texture2D>("NaturalVillages/Content/NPCs/VillageResident").Value;
+		Texture2D residentTex = (residentTextureAsset ??= ModContent.Request<Texture2D>("NaturalVillages/Content/NPCs/VillageResident")).Value;
 		var residentFrame = new SpriteFrame(1, 4, 0, 0)
 		{
 			PaddingX = 0,
 			PaddingY = 0,
 		};
-		var drawnKeys = new HashSet<(int VillageId, int HouseholdId)>();
 		foreach (VillageSystem.MapResidentPin pin in residentPins)
 		{
 			var key = (pin.VillageId, pin.HouseholdId);
@@ -85,23 +108,24 @@ public sealed class VillageMapLayer : ModMapLayer
 			}
 		}
 
-		Texture2D wildTex = ModContent.Request<Texture2D>("NaturalVillages/Content/NPCs/WildResident").Value;
+		if (liveWildNpcs.Count == 0)
+		{
+			return;
+		}
+
+		Texture2D wildTex = (wildTextureAsset ??= ModContent.Request<Texture2D>("NaturalVillages/Content/NPCs/WildResident")).Value;
 		var wildFrame = new SpriteFrame(1, 4, 0, 0)
 		{
 			PaddingX = 0,
 			PaddingY = 0,
 		};
-		foreach (NPC npc in Main.ActiveNPCs)
+		for (int i = 0; i < liveWildNpcs.Count; i++)
 		{
-			if (npc.ModNPC is not WildResident wild)
+			var wild = liveWildNpcs[i];
+			Color tint = VillageBiomeCatalog.Get(wild.Style).OutfitTint;
+			if (context.Draw(wildTex, wild.Center / 16f, tint, wildFrame, 0.45f, 0.62f, Alignment.Center).IsMouseOver)
 			{
-				continue;
-			}
-
-			Color tint = VillageBiomeCatalog.Get(wild.ResidentStyle).OutfitTint;
-			if (context.Draw(wildTex, npc.Center / 16f, tint, wildFrame, 0.45f, 0.62f, Alignment.Center).IsMouseOver)
-			{
-				text = $"{npc.FullName} ({Language.GetTextValue($"Mods.NaturalVillages.Biomes.{wild.ResidentStyle}")})";
+				text = $"{wild.FullName} ({Language.GetTextValue($"Mods.NaturalVillages.Biomes.{wild.Style}")})";
 			}
 		}
 	}

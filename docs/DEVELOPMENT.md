@@ -1,6 +1,6 @@
 # Natural Villages（自然村落）开发文档
 
-> 内部 Mod 名：`NaturalVillages` ｜ 当前版本：`0.4.1` ｜ 目标平台：Terraria / tModLoader `1.4.4`（.NET 8）  
+> 内部 Mod 名：`NaturalVillages` ｜ 当前版本：`0.4.2` ｜ 目标平台：Terraria / tModLoader `1.4.4`（.NET 8）  
 > 相关文档：[设计规格与实现进度](VILLAGE_DESIGN.md) · [问题跟踪与修复记录](KNOWN_ISSUES.md) · [项目说明](../README.md) · [仓库规范](../AGENTS.md)
 
 本文档面向本项目的开发者与二次创作者，完整梳理模组的架构划分、全部道具/图块/NPC/弹幕清单、20 种生态村落与混合风格、野生居民与升镇要塞、两村敌对与复仇日出征、联机同步协议、存档数据结构以及构建测试规范。
@@ -15,28 +15,28 @@
 NaturalVillages/
 ├── NaturalVillages.cs                  # Mod 主入口：转发自定义网络包（HandlePacket）
 ├── NaturalVillages.csproj              # MSBuild 项目：支持 TModLoaderPath / TAILA_TMODLOADER_PATH
-├── build.txt                           # 版本（0.4.1）、作者、源码打包与 buildIgnore 配置
+├── build.txt                           # 版本（0.4.2）、作者、源码打包与 buildIgnore 配置
 ├── Common/
 │   ├── Players/
 │   │   └── VillagePlayer.cs            # 玩家级状态：掠村令/臭虫剑权限、提示冷却、入服同步请求
 │   └── Systems/
 │       ├── VillageBiome.cs             # 20 种生态枚举、蓝图建材、武器/护甲升级、猎户掉落、受保护结构检测
 │       ├── ForestHouse.cs              # 20 生态紧凑聚落选址、双侧木门与双光源、自动修屋（TryRepairHouse）、混合风格与遗迹重建
-│       ├── VillageFortification.cs     # 全生态跨屋连桥/斜坡与折返平台楼梯井、海洋栈桥与十户升镇城防（主堡/城门/城墙/箭楼/分层要塞/港堡）
+│       ├── VillageFortification.cs     # 全生态跨屋连桥/斜坡与无重叠折返楼梯井、海洋栈桥及十户升镇城防
 │       ├── ResidentPhysics.cs          # 斜坡/半砖/平台站立高度与碰撞箱净空物理
 │       ├── ResidentRole.cs             # 居民 7 种职业枚举
 │       ├── VillageLivelihood.cs        # 农夫（南瓜+7草药）/矿工/养殖户（3笼+产物入箱）/猎户掉落 + VillageOreHistory
 │       ├── VillageMapLayer.cs          # ModMapLayer：大地图/小地图村落旗帜、全图定居居民与附近野生居民绘制
-│       ├── VillageRaidGlobalNPC.cs     # GlobalNPC：非 Boss 敌对怪物主动袭村寻路与按比例缩放接触伤害
-│       └── VillageSystem.cs            # 村落生命周期、野生居民、3日黎明补充、地图快照同步、外交战争与持久化
+│       ├── VillageRaidGlobalNPC.cs     # GlobalNPC（InstancePerEntity）：按实体缓存袭村目标 + 活跃居民门控加速
+│       └── VillageSystem.cs            # 单生态开局生村、3日黎明队列扩建、3日复活、1.5×A* 寻路、外交与持久化
 ├── Content/
 │   ├── Items/
 │   │   ├── RaiderMark.cs / .png        # 掠村令（背包拆旗与攻击居民权限）
 │   │   ├── RevengeHorn.cs / .png       # 复仇号角（一次性消耗品，定次日黎明为复仇日）
 │   │   └── WarDeclaration.cs / .png    # 战书（两村交互触发互相永久敌对）
 │   ├── NPCs/
-│   │   ├── VillageResident.cs / .png   # 村落居民 AI（-7.4f 跳跃/远巡猎户/降频攻速）、衣装配饰、升镇装备与跨村战斗
-│   │   └── WildResident.cs / .png      # 独立野生流浪居民 ModNPC、受击规则、ExtraAI 同步与自动收编
+│   │   ├── VillageResident.cs / .png   # 居民 AI（智能战斗 A*/楼梯走位/防死胡同/防误跳）、衣装配饰与跨村战斗
+│   │   └── WildResident.cs / .png      # 独立野生居民 ModNPC（保留图鉴兼容、复用楼梯走位并仅归入本生态存活村）
 │   ├── Projectiles/
 │   │   └── ResidentArrow.cs            # 三模式居民弹幕（打怪 / 敌对玩家 / 跨村居民，含弓/弩/火器风格）
 │   └── Tiles/
@@ -94,8 +94,8 @@ flowchart TD
 
 | 类名 | 尺寸与帧数 | 基础与升镇数值 | 免疫与受击规则 | 衣装、配饰与职业 |
 | :--- | :--- | :--- | :--- | :--- |
-| `VillageResident` | 碰撞箱 `18×38`<br>4 帧（1 静立 + 3 行走） | **基础**：`lifeMax = 120`，`defense = 6`<br>**升镇护甲升级**（仅士兵/猎户且该风格含进阶护甲）：`lifeMax = 175`，`defense = 12`<br>`friendly = true`，`knockBackResist = 0.4f`，`JumpSpeed = -7.4f` | • `lavaImmune = true`<br>• `trapImmune = true`<br>• 放行敌对村落 `VillageResident`，同时放行非 Boss 敌对怪物（`VillageRaidGlobalNPC.CanMonsterDamageResident`）与敌对弹幕（排除 Boss 附近及小动物）<br>• 玩家持掠村令/臭虫剑或已与该村落敌对时可造成伤害 | • **7 种村落职业**（普通/农夫/矿工/养殖户/近战/远程/猎户）；<br>• 跳跃提升且可爬 4 格台阶；攻速更稳健（近战 `56/70`、远程 `76/96`、普通反击 `72`）；<br>• 入籍锁定 `ResidentStyle` 与 `VisualSeed`，`GetMapTint` 提供大地图角色着色。 |
-| `WildResident` | 碰撞箱 `18×38`<br>4 帧（1 静立 + 3 行走） | **基础**：`lifeMax = 120`，`defense = 6`<br>`friendly = true`，`knockBackResist = 0.4f`，`JumpSpeed = -7.4f` | • `lavaImmune = true`<br>• `trapImmune = true`<br>• 放行非 Boss 敌对怪物及敌对弹幕；允许持掠村令/臭虫剑的玩家攻击 | • 独立流浪居民 ModNPC（在 Mod NPC 浏览器独立显示并支持 `SendExtraAI` 同步 `residentStyle`、`visualSeed` 与 `moveTarget`）；<br>• 手动生成后自动调用 `AdoptSpawnedWildResident` 纳入 `wildMigrants`。 |
+| `VillageResident` | 碰撞箱 `18×38`<br>4 帧（1 静立 + 3 行走） | **基础**：`lifeMax = 120`，`defense = 6`<br>**升镇护甲升级**（仅士兵/猎户且该风格含进阶护甲）：`lifeMax = 175`，`defense = 12`<br>`friendly = true`，`knockBackResist = 0.4f`，`JumpSpeed = -7.4f` | • `lavaImmune = true`<br>• `trapImmune = true`<br>• 放行敌对村落 `VillageResident`，同时放行非 Boss 敌对怪物（`VillageRaidGlobalNPC.CanMonsterDamageResident`）与敌对弹幕（排除 Boss 附近及小动物）<br>• 玩家持掠村令/臭虫剑或已与该村落敌对时可造成伤害 | • **7 种村落职业**（普通/农夫/矿工/养殖户/近战/远程/猎户）；<br>• 跳跃提升且可爬 4 格台阶，配备斜坡楼梯稳健行走与 `PlanCombatRoute` 智能战斗寻路（隔墙近距备选 + 不可达目标暂忽略 + 开门当帧不误跳）；<br>• 入籍锁定 `ResidentStyle` 与 `VisualSeed`，`GetMapTint` 提供大地图角色着色。 |
+| `WildResident` | 碰撞箱 `18×38`<br>4 帧（1 静立 + 3 行走） | **基础**：`lifeMax = 120`，`defense = 6`<br>`friendly = true`，`knockBackResist = 0.4f`，`JumpSpeed = -7.4f` | • `lavaImmune = true`<br>• `trapImmune = true`<br>• 放行非 Boss 敌对怪物及敌对弹幕；允许持掠村令/臭虫剑的玩家攻击 | • 独立居民 ModNPC（在 Mod NPC 浏览器保留兼容，不再自动刷出；支持 `SendExtraAI` 同步 `residentStyle`、`visualSeed` 与 `moveTarget`）；<br>• 复用 `VillageResident.WalkNpcTowards` 楼梯行走与开门逻辑，手动/遗留个体仅纳入 `FindLivingVillageForBiome` 不拓荒建村。 |
 
 ### 2.4 自定义弹幕（`Content/Projectiles/`）
 
@@ -135,7 +135,7 @@ flowchart TD
 ### 3.1 20 生态定居、混合风格与特殊地形连接
 
 1. **初始定居与生态保护（`ForestHouse` & `VillageBiomeCatalog`）**
-   - 开图时保证先勘探地表森林（`Id = 1`）与普通地下洞穴（`Id = 2`），同时遍历全部 20 种生态，为每种在当前世界实际存在且有安全空地的生态生成 1 名初始野生居民。
+   - 开图时调用 `SurveyWorldBiomes` 遍历全生态：先为世界中实际存在且具备合适空地的每种**地表群系**创建 **1** 座对应生态村落（`100%` 概率，优先保底森林村落 `Id = 1`）；再为每种**地下及地狱群系**以 **30%** 概率决定是否创建其唯一的村落（普通洞穴命中时优先分配 `Id = 2`）。开图完成后游戏运行期不再新创其他村落，且不再生成初始野生居民（`SeedInitialWildResidents` 为空操作）。
    - **受保护结构避让**：所有选址、施工各阶段（`CanAdvanceBlueprint`/`BuildWalls`/`BuildFurnishings`，遇新增保护区立即暂停，未动工 `Frame` 在 `UpdateConstruction` 自动重选址）、矿工采矿（`CanMine`/`TryHarvest`）与地下施工路径均通过 `IsProtectedStructureNear` 与 `CanPlaceInStructures` 严格避开**地牢**（蓝/绿/粉地牢砖及墙）、**蜂巢**（蜂巢/松脆蜂蜜块）、**丛林神庙**（丛林蜥蜴砖）、**沙漠金字塔**（天然砂岩砖+砂岩砖墙）及外部持久化保护区记录（`ProtectedStructures` 与 `OwnVillageStructures` 分开持久化，避免建村初期地块被误识别为外部保护区）。
    - **跨屋连桥、斜坡楼梯与折返平台井（`VillageFortification.TryConnectHouses`）**：全生态新屋落成后 `TryConnectHousehold` 会同时尝试连接左右最近可达邻屋（`|dx| <= 72, |dy| <= 38`）；海洋平稳水面沿用带木桩与护栏的棕榈木栈桥（`TryBuildOceanPier`），其余跨距使用带斜坡阶梯平台（`WorldGen.SlopeTile` + `SlopeDownLeft`/`SlopeDownRight`）、护栏（`FenceWall`）、支撑柱与桥面火把（仅地表）的 `TryBuildSpanConnector`；当垂直高差大于水平间距（或陡坡近邻层叠，最多支持 `36` 格高差）时自动搭建多段折返 `TileID.Platforms` 楼梯井（`TryBuildSwitchbackConnector`），并允许新建村屋在施工框架阶段安全覆写无玩家归属的跨屋平台连桥。
    - **保护区与既有通道兼容**：所有选址、修剪清理、连桥与楼梯施工轮廓均全量预检持久保护区 `CanPlaceInStructures`、玩家放置或标记图块/墙体、液体、电路与箱子，同时对已可通行的现有路线保留原样不重复改动。
@@ -149,16 +149,14 @@ flowchart TD
    - 房屋按 `Frame` → `Walls` → `Furnishings`（自动挂对应样式部落旗）→ `Complete` 施工。施工期通过 `IsConstructionGroundForBlueprint` / `IsConstructionBackgroundForBlueprint` 接纳主辅风格与群系蔓延变体地层（如沙漠+猩红沙、施工前转为神圣草的草地）；村屋宜居评分在 `CheckingVillageHouse == true` 时忽略邪恶环境扣分，确保腐化与猩红村屋可正常入住与扩建。
    - 当某村落覆灭沦为废弃遗迹后（废村仍在 `PostUpdateWorld` 驱动 `UpdateResident`，令已撤户居民在玩家远离 `> 96` 格后自动退场），其旧屋通过结构化 `GetRuinedHouses()`（含旧坐标与蓝图）开放给其他存活村落扩建；`FindSurface` 扫描地表时可穿透可证实属于遗迹的木框架等构件直达地面，同时新工地通过 `VillageOreHistory` 持久化图块/墙体归属记录仅允许拆除可证实属于旧村屋的构件与墙体（不对 `v0.3.1` 无墙归属记录的旧墙作推定归村），即使玩家使用同材质方块或墙体修补遗迹也不会误拆，遇阻时暂停或另选址；废村原址由他村重建后，拆新旗通过 `TryFindHouseholdForBanner` 优先级优先命中现存活跃村户。
 
-### 3.2 野生居民、紧凑扩建、空缺补位与扩展生产
+### 3.2 三日黎明扩建、紧凑选址、性能优化与智能寻路
 
-1. **野生居民机制（`WildResident` & `WildMigrant`）**
-   - 开图时按世界实际存在的生态各生成 1 名野生居民；此后每个游戏日白天均分 4 次判定（`wildChecksToday * 13_500`），每次 50% 概率在有效生态刷新 1 人（全图上限 `24` 人），手动生成也会自动纳入系统追踪。
-   - **每日 85% 游荡 / 15% 拓荒再判定**：初次生成与每个游戏日黎明 `OnDawn()` 对非拓荒流浪者（按 `LastRollDay` 去重）按 `15%` 概率转职为拓荒者、`85%` 保持游荡：
-     - **85% 游荡入籍**：以 `180×80` 格感知范围搜索最近存活村落，沿着经 `TryResolveWildStandTile` 修正的地形靠拢，抵达门前且经无阻挡通道校验后直接就近入籍，并在该村落周围建新屋；
-     - **15% 拓荒建村**：在远离所有存活村落警戒范围的安全空地上**建立新村落**（分配递增 `nextVillageId`，拒绝重复 ID 碰撞，游戏运行期间即时广播快照）。
+1. **三日黎明队列扩建 & 野生居民收编（`OnDawn` & `ProcessPendingVillageGrowth`）**
+   - **取消自动野生流浪居民与拓荒建村**：系统不再每日定时刷出 `WildMigrant`，黎明也不再执行 85%/15% 拓荒重掷（强制 `isPioneer = false`）；为兼容旧存档与手动生成的 `WildResident`，其只会通过 `FindLivingVillageForBiome` 向所属生态的已有存活村落靠拢入籍。
+   - **每 3 个游戏日黎明自动新增居民建屋**：当 `gameDay > 0 && gameDay % GrowthIntervalDays == 0`（`GrowthIntervalDays = 3`），`OnDawn()` 将所有活跃未毁村落加入持久化队列 `pendingGrowthVillageIds`；`PostUpdateWorld` 每帧调用 `ProcessPendingVillageGrowth(maxCount: 1)` 错帧推进，过滤存在未完工或未入驻房屋（`HasIncompleteHousehold`）的村落后，**地表村落 100%**、**地下/地狱村落 30%** 在本村周边预定并自动建造一户新屋（即该群系的新居民归属同一个村落）。
    - **紧凑聚落扩建、双侧开门、双光源与房屋修补**：
-     - `ForestHouse.FindNewSiteForBiomeWithPreparation` 放宽地基深柱（`FoundationDepth = 12`、`OceanStiltDepth = 14`）与地形高差（`MaximumRelief = 10`）并按近及远排序锚点：Pass 1 先在紧致核心圈层（地表 `(28,42)->(48,68)`、地下 `(32,16,56,26)->(60,28,92,42)`）搜索免清理空地；受树木或岩壁阻挡时触发 Pass 2 紧凑整理模式（`AllowCompactClear = true`），地表上限收紧为 `CoreLimitX <= 220`（允许 `IsTrimmableNaturalVegetation` 安全修剪无玩家归属自然植被），地下上限收紧为 `260×110`（允许 `VillageFortification.IsCarvableNaturalTile` 安全雕琢自然岩层平台），并由 `CanAdvanceBlueprintCompact`/`BuildBlueprintStageCompact` 完成施工。
-     - `ForestHouse` 每户同时安装左门（`LeftDoorX = 0`）与右门（`RightDoorX = Width - 1`）并保留 `RightDoorClearance = 2`（农夫默认黏土盆移至 `x + 4`，保持右门内侧 `x + 11` 畅通）；屋内分别在左墙 `(3, 4)` 与右地板 `(10, 6)`（或备用箱抬高点 `(10, 4)`）配置双光源，`TryRepairHouse` 独立检测左右区域光源缺失并在保留备用箱时仍正常补灯；`VillageResident.WalkTowards` 与室外 `Patrol` 均支持在外出态（`ai[3] == 0` / 行军态）主动开启阻挡的 `ClosedDoor`/`TallGateClosed`（避险归屋态 `ai[3] == 1` 保持屋内巡逻不误开门），`TryPlanExternalHuntRoute`、`UpdateOfflineHunterOuting` 与 `UpdateResident` 均支持双门寻路脱困。
+     - `ForestHouse.FindNewSiteForBiomeWithPreparation` 放宽地基深柱（`FoundationDepth = 12`、`OceanStiltDepth = 14`）与地形高差（`MaximumRelief = 10`）并按近及远排序锚点：Pass 1 先在紧致核心圈层（地表 `(28,42)->(48,68)`、地下 `(32,16,56,26)->(60,28,92,42)`）搜索免清理空地；受树木或岩壁阻挡时触发 Pass 2 紧凑整理模式（`AllowCompactClear = true`），地表上限收紧为 `CoreLimitX <= 220`（允许 `IsTrimmableNaturalVegetation` 安全修剪无玩家归属自然植被），地下上限收紧为 `260×110`（允许 `VillageFortification.IsCarvableNaturalTile` 安全雕琢自然岩层平台），并由 `CanAdvanceBlueprintCompact`/`BuildBlueprintStageCompact` 完成施工；同时修复 `TryBuildSwitchbackShaft` 转角着陆垂直落差，彻底避免反向斜坡台阶重叠。
+     - `ForestHouse` 每户同时安装左门（`LeftDoorX = 0`）与右门（`RightDoorX = Width - 1`）并保留 `RightDoorClearance = 2`（农夫默认黏土盆移至 `x + 4`，保持右门内侧 `x + 11` 畅通）；屋内分别在左墙 `(3, 4)` 与右地板 `(10, 6)`（或备用箱抬高点 `(10, 4)`）配置双光源，`TryRepairHouse` 以交错周期（`HouseRepairIntervalTicks = 1800`）检测左右区域与结构缺损并自动修补；`VillageResident.WalkNpcTowards` 与室外 `Patrol` 均支持在外出态（`ai[3] == 0` / 行军态）主动开启阻挡的 `ClosedDoor`/`TallGateClosed`，且开门当帧不再误跳。
 
 2. **职业分配、死亡 3 日补充与空缺补位（`ChooseRole` & `RefillVacantRoles`）**
    - 非复仇日阵亡（且部落旗仍完整保留）的居民记下 `RespawnDay = gameDay + 3`（及冷却计数）；满 `3` 个游戏日于黎明 `OnDawn()` 自动修补房屋、分配全新外观种子 `VisualSeed`、清空冷却并触发 `RefillVacantRoles` 迎来新成员。
@@ -169,7 +167,10 @@ flowchart TD
    - **矿工**：适用于所有地下/地狱层村落，保留受限 BFS（40 格半径、600 落脚点、5×5 纯天然围框、`VillageOreHistory.PlayerOre` 玩家矿石排除）并安全开采露顶矿脉。
    - **养殖户**：每户笼具上限提升至 `3` 座（地表依次补充兔笼/松鼠笼/鸟笼，地下补充蜗牛笼/发光蜗牛笼），放宽领地内 `1..34` 格平实非斜坡且无建筑占用的落地判定，并每日从已建成笼具向产出箱存入对应小动物（含 4% 金色稀有变种，优先防重叠玩家箱）。
    - **猎户**：白天路线可延伸出村外警戒边界至少 `56` 格（总寻路步长加长），抵达目标点后开启室外漫游巡猎（`huntRoamActive`）；回家后一次性将对应生态怪物战利品入箱。
-   - **入夜归位与作战节律**：黄昏入夜时 `OnNightfall()` 触发全体非出征居民统一度归屋内（猎户同步清除外出并立刻在屋内安顿），夜间若 `HasNightThreatInTerritory` 检测到村落领地内有敌怪威胁则仅派遣士兵出屋拦截；普通与战斗居民跳跃提升至 `-7.4f` 并支持 4 格高差 A* 攀越，攻击冷却调优为近战 `56/70`、远程/猎户 `76/96`、平民反击 `72`。
+   - **入夜归位、智能楼梯行走与性能优化**：
+     - 黄昏入夜时 `OnNightfall()` 触发全体非出征居民统一度归屋内（猎户同步清除外出并立刻在屋内安顿），夜间若 `HasNightThreatInTerritory` 检测到村落领地内有敌怪威胁则仅派遣士兵出屋拦截；普通与战斗居民跳跃提升至 `-7.4f`，`WalkNpcTowards` 新增 `ShouldDropThroughPlatform` 与 `IsAscendingSlopedStair`（走斜坡楼梯上/下行不会误触 `stairFall` 下坠与误起跳，仅在平铺平台正下方垂直下落），攻击冷却保持近战 `56/70`、远程/猎户 `76/96`、平民反击 `72`。
+     - 战斗寻路全面接入 `PlanCombatRoute` / `MoveToCombatTarget`（支持 `1.5×` 加权 A* 启发式、开放前沿 `openNodes` 绕开 U 形死胡同、斜坡平台低成本 `1` 优先、`4` 格垂直平台攀越、近距隔墙敌对备选、`avoidNearTile +40` 绕障与彻底不可达目标 `180` 帧忽略）；行军 A* 限制每帧最多 `MaxMarchPathfindsPerTick = 2` 次寻路。
+     - 运行期性能大幅优化：房屋修补间隔提升至 `HouseRepairIntervalTicks = 1800` 且按 `(household.Id * 53 + village.Id * 131)` 错峰；`UpdateResident` 先校验玩家近邻再检查宜居与寻路，宜居结果按户缓存 `180` 帧；`PostUpdateWorld` 单帧缓存 `activePlots` 与活跃实体标记 `HasAnyActiveResidentNpc`；`VillageRaidGlobalNPC` 改为 `InstancePerEntity => true`，每实体缓存 `FindRaidTarget` `10+(whoAmI & 3)` 帧并在无活跃居民时跳过扫描。
    - **地图绘制与怪物袭村（`VillageMapLayer` & `VillageRaidGlobalNPC`）**：世界大地图与小地图渲染全图活村旗帜、全部定居居民（自动叠加活跃实体实时坐标）及加载范围内的野生居民；同时非 Boss 敌对怪物会主动转向村落或居民（优先退让 `< 14` 格内更近的存活玩家），并按 `Math.Clamp(npc.damage / 2, 6, 35)`（45 帧受击无敌）造成袭村接触伤害。
 
 ### 3.3 十户升镇：城防建设与装备升级
@@ -238,8 +239,8 @@ flowchart TD
 
 #### `VillageSystem` 根节点
 - `WorldUid` (`string`)：世界唯一识别码（供战书防跨世界误认与联机校验）
-- `SurveyedDuringGeneration` (`bool`)、`SurveyedCave` (`bool`)、`SeededWildBiomes` (`bool`)
-- `NextVillageId` (`int`)、`GameDay` (`int`)、`GrowthChecks` (`int`)、`WildChecks` (`int`)
+- `SurveyedDuringGeneration` (`bool`)、`SurveyedCave` (`bool`)、`SurveyedWorldBiomes` (`bool`)、`SeededWildBiomes` (`bool`)
+- `NextVillageId` (`int`)、`GameDay` (`int`)、`PendingGrowth` (`int[]`)
 - `RevengeDayScheduled` (`int`)、`RevengeDayActive` (`bool`)、`RevengeStartDay` (`int`)
 - `Villages` (`List<TagCompound>`)：
   - `Id` (`int`)、`Biome` (`int`)、`Underground` (`bool`)
@@ -292,11 +293,11 @@ flowchart TD
 ### 5.3 回归测试清单
 
 每次修改核心系统后，通过无头服务端双阶段测试（`build` + `reload`）验证：
-1. 20 种生态目录、部落旗样式、受保护结构避让、混合风格蓝图（如沙漠+猩红）与全生态连桥/斜坡平台楼梯/折返楼梯井；
+1. 开图全生态单村策略（地表 `100%`、地下/地狱 `30%`，无自动野生居民且运行期不新增他村）、三日黎明队列扩建、`TryBuildSwitchbackShaft` 无重叠楼梯井与混合风格；
 2. 部落旗互斥原版城镇 NPC、多层防拆、掠村令/臭虫剑拆旗零掉落、解除归属与个人永久敌对；
-3. 独立 `WildResident` NPC、初始及每日黎明 85% 游荡 / 15% 拓荒再判定、`180×80` 格靠拢入籍、紧致树木/岩壁整理扩建及空缺角色补位；
+3. 手动/遗留 `WildResident` 仅就近归属同生态存活村落（不拓荒建村）、紧致树木/岩壁整理扩建及空缺角色补位；
 4. 农夫南瓜与全 7 种草药产出（工作盆 `x + 4` 防堵右门）、矿工自然矿石过滤、养殖户 3 笼具及小动物产物入箱、猎户双门出村远巡 `56+` 格与生态怪物掉落入箱；
-5. 敌对怪物主动袭村与按比例伤害（排除 Boss）、`VillageMapLayer` 大地图/小地图同步显示、居民 `-7.4f` 跳跃与 4 格攀越、黄昏一次归屋与夜间威胁出警、降频攻速、双侧木门开启脱困以及 3 天黎明补充与双光源房屋修补；
+5. 敌对怪物 `InstancePerEntity` 缓存袭村导航与按比例伤害、`VillageMapLayer` 大地图/小地图同步显示、居民 `-7.4f` 跳跃与斜坡楼梯上下行走（`stairFall` 防误掉/爬坡防误跳）、`PlanCombatRoute` 反死胡同寻路与不可达忽略、黄昏归屋与夜间威胁出警以及 3 天黎明补充与性能缓存（`HouseRepairIntervalTicks = 1800`）；
 6. 十户升镇城防施工及按风格独立检查武器/护甲升级；
 7. 战书促成两村互敌、跨村误伤与致死升级、复仇号角预约次日复仇日、复仇日出征/留守/避险、村落覆灭转遗迹及他村拆除重建；
 8. 全部状态跨 `SaveWorldData` / `LoadWorldData` 无损持久化与旧存档自动迁移挂旗。
